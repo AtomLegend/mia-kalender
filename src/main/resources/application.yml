@@ -1,0 +1,20 @@
+spring:
+  application.name: mia-kalender
+  datasource:
+    url: ${DATABASE_URL:jdbc:postgresql://localhost:5432/mia}
+    username: ${DATABASE_USER:mia}
+    password: ${DATABASE_PASSWORD:}
+  session:
+    timeout: 15m
+    jdbc:
+      initialize-schema: never
+server:
+  forward-headers-strategy: framework
+  servlet:
+    session:
+      tracking-modes: cookie
+management:
+  endpoints.web.exposure.include: health
+mia:
+  public-url: ${PUBLIC_URL:http://localhost:8080}
+  secure-cookie: ${SECURE_COOKIE:false}

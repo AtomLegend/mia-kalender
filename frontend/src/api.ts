@@ -1,0 +1,83 @@
+import type { Details } from './calendar'
+
+export interface Member {
+  id: string
+  displayName: string
+  caregiver: boolean
+}
+export interface Session {
+  member: Member
+  caregivers: Member[]
+}
+export interface Occurrence {
+  shiftId: string
+  slot: string
+  details: Details
+  weekly: boolean
+  intervalWeeks: 1 | 2
+  lastDate: string | null
+}
+export interface Schedule {
+  revision: number
+  occurrences: Occurrence[]
+}
+export interface ShiftInput {
+  details: Details
+  weekly: boolean
+  intervalWeeks?: 1 | 2
+  lastDate: string | null
+}
+export interface ShiftChange {
+  revision: number
+  shift?: ShiftInput
+  shiftId?: string
+  slot?: string
+  scope?: 'OCCURRENCE' | 'FUTURE'
+  confirmOverlap?: boolean
+}
+export interface Overlap {
+  startsAt: string
+  otherStartsAt: string
+  caregiverIds: string[]
+}
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    readonly overlaps: Overlap[] = [],
+  ) {
+    super('Request failed (' + status + ')')
+  }
+}
+
+async function json<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(path, { ...init, cache: 'no-store' })
+  if (!response.ok) {
+    const problem = await response.json().catch(() => null)
+    throw new ApiError(
+      response.status,
+      problem?.code === 'overlap' ? problem.overlaps : [],
+    )
+  }
+  return response.status === 204 ? (undefined as T) : response.json()
+}
+
+async function post<T>(path: string, payload?: unknown): Promise<T> {
+  const csrf = await json<{ header: string; token: string }>('/api/auth/csrf')
+  return json<T>(path, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', [csrf.header]: csrf.token },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  })
+}
+
+export const session = () => json<Session>('/api/auth/session')
+export const signIn = (token: string) =>
+  post<Session>('/api/auth/invite', { token })
+export const signOut = () => post<void>('/api/auth/logout')
+export const schedule = (from: string, until: string, signal: AbortSignal) =>
+  json<Schedule>('/api/schedule?' + new URLSearchParams({ from, until }), {
+    signal,
+  })
+export const changeShift = (change: ShiftChange) =>
+  post<{ revision: number }>('/api/schedule/changes', change)

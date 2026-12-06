@@ -1,0 +1,96 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Kotlin and PostgreSQL tests
+        run: ./gradlew --no-daemon check
+      - name: Frontend checks
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run check
+          npm run build
+          npx playwright install --with-deps chromium
+      - name: Build and smoke-test the image
+        env:
+          DB_PASSWORD: disposable-ci-database-password
+        run: |
+          docker compose up --build --wait --wait-timeout 150
+          curl --fail --silent http://localhost:8080/actuator/health
+          curl --fail --silent http://localhost:8080/ | grep -q 'Mia Kalender'
+      - name: Phone-sized browser flow and persistence
+        env:
+          DB_PASSWORD: disposable-ci-database-password
+          MIA_E2E_RESTART: 'true'
+        run: |
+          docker compose run --rm -T app accounts create test-parent 'Test Parent'
+          docker compose run --rm -T app accounts create test-oma 'Test Oma' --caregiver
+          docker compose run --rm -T app accounts create test-opa 'Test Opa' --caregiver
+          MIA_E2E_INVITE="$(docker compose run --rm -T -e MIA_LINK_ONLY=true app accounts invite test-parent)"
+          echo "::add-mask::$MIA_E2E_INVITE"
+          export MIA_E2E_INVITE
+          npm --prefix frontend run e2e
+      - name: Diagnostics
+        if: failure()
+        env:
+          DB_PASSWORD: disposable-ci-database-password
+        run: docker compose logs --tail=100
+      - name: Stop test stack
+        if: always()
+        env:
+          DB_PASSWORD: disposable-ci-database-password
+        run: docker compose down --volumes
+      - name: Save the tested image from main
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: docker save mia-kalender:local | gzip > "$RUNNER_TEMP/mia-image.tar.gz"
+      - uses: actions/upload-artifact@v6
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        with:
+          name: verified-container
+          path: ${{ runner.temp }}/mia-image.tar.gz
+          retention-days: 1
+          compression-level: 0
+
+  publish:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: verified-container
+          path: ${{ runner.temp }}
+      - name: Publish the tested image from main
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker load --input "$RUNNER_TEMP/mia-image.tar.gz"
+          image="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
+          printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag mia-kalender:local "$image"
+          docker push "$image"

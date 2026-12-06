@@ -1,0 +1,14 @@
+.gradle/
+.kotlin/
+build/
+frontend/node_modules/
+frontend/dist/
+frontend/playwright-report/
+frontend/test-results/
+.env
+.release.env
+.previous-release.env
+.deploy.lock
+backups/
+invite-*.png
+.DS_Store

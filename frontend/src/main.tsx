@@ -1,0 +1,774 @@
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { createRoot } from 'react-dom/client'
+import * as api from './api'
+import type {
+  Member,
+  Occurrence,
+  Overlap,
+  Schedule,
+  Session,
+  ShiftChange,
+  ShiftInput,
+} from './api'
+import {
+  asDate,
+  covers,
+  labelDate,
+  labelMonth,
+  labelShort,
+  monthGrid,
+  moveDay,
+  moveMonth,
+  timeLabel,
+  today,
+} from './calendar'
+import './styles.css'
+
+function readInvitation() {
+  const invitation = new URLSearchParams(location.hash.slice(1)).get('invite')
+  if (invitation !== null)
+    history.replaceState(null, '', location.pathname + location.search)
+  return invitation
+}
+
+function names(ids: string[], caregivers: Member[]): string {
+  return ids
+    .map(
+      (id) => caregivers.find((member) => member.id === id)?.displayName ?? id,
+    )
+    .join(', ')
+}
+
+function Brand() {
+  return (
+    <div className="brand">
+      <span className="brand-icon" aria-hidden="true">
+        ✳
+      </span>
+      <span>Mia Kalender</span>
+    </div>
+  )
+}
+
+function App() {
+  const [account, setAccount] = useState<Session | null | undefined>()
+  const [invitation, setInvitation] = useState(readInvitation)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    const receiveInvitation = () => {
+      const next = readInvitation()
+      if (next) {
+        setError('')
+        setInvitation(next)
+      }
+    }
+    window.addEventListener('hashchange', receiveInvitation)
+    return () => window.removeEventListener('hashchange', receiveInvitation)
+  }, [])
+
+  useEffect(() => {
+    let active = true
+    api
+      .session()
+      .then((value) => {
+        if (active) setAccount(value)
+      })
+      .catch((reason) => {
+        if (!active) return
+        if (reason instanceof api.ApiError && reason.status === 401)
+          setAccount(null)
+        else setError('Der Kalender ist gerade nicht erreichbar.')
+      })
+    return () => {
+      active = false
+    }
+  }, [attempt])
+
+  async function authenticate() {
+    if (!invitation) return
+    setBusy(true)
+    setError('')
+    try {
+      setAccount(await api.signIn(invitation))
+      setInvitation(null)
+    } catch (reason) {
+      setError(
+        reason instanceof api.ApiError && reason.status === 401
+          ? 'Diese Einladung ist abgelaufen oder wurde bereits verwendet. Bitte frage nach einem neuen Link.'
+          : 'Die Anmeldung war nicht möglich. Bitte versuche es erneut.',
+      )
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function logout() {
+    setBusy(true)
+    setError('')
+    try {
+      await api.signOut()
+      setAccount(null)
+    } catch {
+      setError('Abmelden war gerade nicht möglich. Bitte versuche es erneut.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <>
+      <header className="top">
+        <div className="shell navbar">
+          <Brand />
+          {account && (
+            <div className="account">
+              <span>{account.member.displayName}</span>
+              <button className="quiet" onClick={logout} disabled={busy}>
+                Abmelden
+              </button>
+            </div>
+          )}
+        </div>
+      </header>
+      {error && (
+        <p className="shell global-error" role="alert">
+          {error}
+        </p>
+      )}
+      {account && !invitation ? (
+        <Calendar account={account} expired={() => setAccount(null)} />
+      ) : (
+        <main className="shell sign-in">
+          <div className="signin-card">
+            <h1>
+              {invitation
+                ? 'Einladung zum Familienkalender'
+                : 'Familienkalender'}
+            </h1>
+            {account === undefined ? (
+              <>
+                {error ? (
+                  <button
+                    className="primary"
+                    onClick={() => {
+                      setError('')
+                      setAttempt(attempt + 1)
+                    }}
+                  >
+                    Erneut versuchen
+                  </button>
+                ) : (
+                  <p role="status">Kalender wird geladen …</p>
+                )}
+              </>
+            ) : invitation ? (
+              <>
+                <p>
+                  {account
+                    ? 'Melde dich zuerst ab, um diese Einladung zu verwenden.'
+                    : 'Öffne den Kalender auf diesem Gerät. Die Einladung kann einmal verwendet werden.'}
+                </p>
+                <button
+                  className="primary"
+                  disabled={busy}
+                  onClick={account ? logout : authenticate}
+                >
+                  {account ? 'Abmelden' : 'Einladung annehmen'}
+                </button>
+                {account && (
+                  <button className="quiet" onClick={() => setInvitation(null)}>
+                    Zum Kalender
+                  </button>
+                )}
+              </>
+            ) : (
+              <p>
+                Zum Anmelden öffne deinen persönlichen Einladungslink oder
+                scanne deinen QR-Code.
+              </p>
+            )}
+          </div>
+        </main>
+      )}
+    </>
+  )
+}
+
+type EditorState = { day: string; shift?: Occurrence }
+
+function Calendar({
+  account,
+  expired,
+}: {
+  account: Session
+  expired: () => void
+}) {
+  const [mode, setMode] = useState<'agenda' | 'month'>('agenda')
+  const [day, setDay] = useState(today)
+  const [data, setData] = useState<Schedule>()
+  const [problem, setProblem] = useState('')
+  const [editor, setEditor] = useState<EditorState>()
+  const [version, setVersion] = useState(0)
+  const [message, setMessage] = useState('')
+  const days =
+    mode === 'month'
+      ? monthGrid(day)
+      : Array.from({ length: 28 }, (_, i) => moveDay(day, i))
+  const from = days[0] ?? day
+  const until = moveDay(days.at(-1) ?? day, 1)
+  const wanted = from + '/' + until + '/' + version
+  const [loaded, setLoaded] = useState('')
+  const ready = loaded === wanted && data
+  const refresh = () => setVersion((current) => current + 1)
+
+  useEffect(() => {
+    const controller = new AbortController()
+    setProblem('')
+    api
+      .schedule(from, until, controller.signal)
+      .then((result) => {
+        if (!controller.signal.aborted) {
+          setData(result)
+          setLoaded(wanted)
+        }
+      })
+      .catch((reason) => {
+        if (controller.signal.aborted) return
+        if (reason instanceof api.ApiError && reason.status === 401) expired()
+        else setProblem('Der Kalender konnte nicht geladen werden.')
+      })
+    return () => controller.abort()
+  }, [from, until, wanted, expired])
+
+  function navigate(by: number) {
+    setDay(mode === 'agenda' ? moveDay(day, by * 28) : moveMonth(day, by))
+  }
+
+  function cards(date: string, slots: Occurrence[]) {
+    return (
+      <section className="day-group" key={date}>
+        <h2>
+          {labelDate.format(asDate(date))}
+          {date === today() && <span className="today-label">Heute</span>}
+        </h2>
+        {slots.length === 0 ? (
+          <p className="empty-day">Keine Betreuung eingetragen.</p>
+        ) : (
+          slots.map((shift) => (
+            <button
+              className="shift-card"
+              key={shift.shiftId + shift.slot}
+              onClick={() => setEditor({ day: date, shift })}
+            >
+              <span className="shift-time">{timeLabel(shift.details)}</span>
+              <span className="shift-content">
+                <strong>
+                  {names(shift.details.caregiverIds, account.caregivers)}
+                </strong>
+                {shift.details.note && (
+                  <span className="note">{shift.details.note}</span>
+                )}
+                {shift.intervalWeeks === 2 && (
+                  <span className="note">Alle zwei Wochen</span>
+                )}
+              </span>
+              {shift.weekly && (
+                <span
+                  className="repeat-icon"
+                  aria-hidden={shift.intervalWeeks === 2}
+                  aria-label={
+                    shift.intervalWeeks === 2 ? undefined : 'Wöchentlich'
+                  }
+                  title={
+                    shift.intervalWeeks === 2 ? 'Alle zwei Wochen' : 'Wöchentlich'
+                  }
+                >
+                  ↻
+                </span>
+              )}
+            </button>
+          ))
+        )}
+      </section>
+    )
+  }
+
+  const agenda = days
+    .map((date) => ({
+      date,
+      shifts: ready
+        ? ready.occurrences.filter((shift) => covers(shift.details, date))
+        : [],
+    }))
+    .filter((group) => group.shifts.length > 0)
+
+  return (
+    <main className="shell calendar">
+      <div className="headline">
+        <div>
+          <h1>Betreuung</h1>
+          <p>Euer gemeinsamer Familienkalender</p>
+        </div>
+        <button
+          className="primary"
+          onClick={() => setEditor({ day })}
+          disabled={!ready}
+        >
+          + Betreuung eintragen
+        </button>
+      </div>
+      <div className="toolbar">
+        <div className="segmented" role="group" aria-label="Ansicht">
+          <button
+            aria-pressed={mode === 'agenda'}
+            onClick={() => setMode('agenda')}
+          >
+            Agenda
+          </button>
+          <button
+            aria-pressed={mode === 'month'}
+            onClick={() => setMode('month')}
+          >
+            Monat
+          </button>
+        </div>
+        <div className="navigation">
+          <button
+            className="icon-button"
+            aria-label="Vorheriger Zeitraum"
+            onClick={() => navigate(-1)}
+          >
+            ‹
+          </button>
+          <span>
+            {mode === 'month'
+              ? labelMonth.format(asDate(day))
+              : labelShort.format(asDate(from)) +
+                ' – ' +
+                labelShort.format(asDate(moveDay(until, -1)))}
+          </span>
+          <button
+            className="icon-button"
+            aria-label="Nächster Zeitraum"
+            onClick={() => navigate(1)}
+          >
+            ›
+          </button>
+          <button className="quiet" onClick={() => setDay(today())}>
+            Heute
+          </button>
+        </div>
+      </div>
+      {message && (
+        <p className="notice" role="status">
+          {message}
+        </p>
+      )}
+      {problem ? (
+        <p role="alert">
+          {problem}{' '}
+          <button className="quiet" onClick={refresh}>
+            Erneut versuchen
+          </button>
+        </p>
+      ) : !ready ? (
+        <p className="muted" role="status">
+          Kalender wird geladen …
+        </p>
+      ) : mode === 'month' ? (
+        <>
+          <div className="month-grid" aria-label="Monatskalender">
+            {['Mo', 'Di', 'Mi', 'Do', 'Fr', 'Sa', 'So'].map((name) => (
+              <span className="weekday" key={name}>
+                {name}
+              </span>
+            ))}
+            {days.map((date) => {
+              const count = ready.occurrences.filter((shift) =>
+                covers(shift.details, date),
+              ).length
+              return (
+                <button
+                  key={date}
+                  className={
+                    date.slice(0, 7) === day.slice(0, 7) ? '' : 'other-month'
+                  }
+                  aria-pressed={date === day}
+                  onClick={() => setDay(date)}
+                  aria-label={
+                    labelDate.format(asDate(date)) +
+                    (count ? ', Einträge: ' + count : '')
+                  }
+                >
+                  {Number(date.slice(8, 10))}
+                  {count > 0 && <span className="dot" />}
+                </button>
+              )
+            })}
+          </div>
+          {cards(
+            day,
+            ready.occurrences.filter((shift) => covers(shift.details, day)),
+          )}
+        </>
+      ) : agenda.length ? (
+        agenda.map((group) => cards(group.date, group.shifts))
+      ) : (
+        <div className="empty">
+          <h2>Keine Betreuung geplant</h2>
+          <p>Für diesen Zeitraum gibt es noch keine Einträge.</p>
+        </div>
+      )}
+      {editor && data && (
+        <Editor
+          state={editor}
+          caregivers={account.caregivers}
+          revision={data.revision}
+          close={() => setEditor(undefined)}
+          saved={(text) => {
+            setEditor(undefined)
+            setMessage(text)
+            refresh()
+          }}
+          stale={() => {
+            setEditor(undefined)
+            setMessage(
+              'Der Kalender wurde geändert. Bitte öffne den Eintrag erneut.',
+            )
+            refresh()
+          }}
+          expired={expired}
+        />
+      )}
+    </main>
+  )
+}
+
+function Editor({
+  state,
+  caregivers,
+  revision,
+  close,
+  saved,
+  stale,
+  expired,
+}: {
+  state: EditorState
+  caregivers: Member[]
+  revision: number
+  close: () => void
+  saved: (text: string) => void
+  stale: () => void
+  expired: () => void
+}) {
+  const previous = state.shift
+  const [details, setDetails] = useState(
+    previous
+      ? {
+          ...previous.details,
+          start: previous.details.start.slice(0, 16),
+          end: previous.details.end.slice(0, 16),
+        }
+      : {
+          start: state.day + 'T09:00',
+          end: state.day + 'T12:00',
+          caregiverIds: [],
+          note: '',
+        },
+  )
+  const [intervalWeeks, setIntervalWeeks] = useState<0 | 1 | 2>(0)
+  const recurring = previous?.weekly ?? (intervalWeeks !== 0)
+  const [lastDate, setLastDate] = useState(previous?.lastDate ?? '')
+  const [scope, setScope] = useState<'OCCURRENCE' | 'FUTURE'>('OCCURRENCE')
+  const [conflict, setConflict] = useState<{
+    payload: ShiftChange
+    overlaps: Overlap[]
+  }>()
+  const [error, setError] = useState('')
+  const [cancel, setCancel] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+
+  useEffect(() => {
+    dialog.current?.showModal()
+  }, [])
+
+  function payload(shift?: ShiftInput): ShiftChange {
+    return {
+      revision,
+      shift,
+      shiftId: previous?.shiftId,
+      slot: previous?.slot,
+      scope,
+    }
+  }
+
+  async function submit(change: ShiftChange) {
+    setBusy(true)
+    setError('')
+    try {
+      await api.changeShift(change)
+      saved(change.shift ? 'Betreuung gespeichert.' : 'Betreuung abgesagt.')
+    } catch (reason) {
+      if (reason instanceof api.ApiError && reason.overlaps.length) {
+        setConflict({ payload: change, overlaps: reason.overlaps })
+      } else if (
+        reason instanceof api.ApiError &&
+        (reason.status === 409 || reason.status === 404)
+      ) {
+        stale()
+      } else if (reason instanceof api.ApiError && reason.status === 401) {
+        expired()
+      } else {
+        setError(
+          'Der Eintrag konnte nicht gespeichert werden. Prüfe die Angaben und versuche es erneut.',
+        )
+      }
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    if (!details.caregiverIds.length) {
+      setError('Wähle mindestens eine Betreuungsperson.')
+      return
+    }
+    if (details.end <= details.start) {
+      setError('Das Ende muss nach dem Beginn liegen.')
+      return
+    }
+    void submit(
+      payload({
+        details,
+        weekly: recurring,
+        intervalWeeks:
+          !previous && intervalWeeks !== 0 ? intervalWeeks : undefined,
+        lastDate: recurring && lastDate ? lastDate : null,
+      }),
+    )
+  }
+
+  const update = (key: 'start' | 'end' | 'note', value: string) =>
+    setDetails({ ...details, [key]: value })
+
+  return (
+    <dialog
+      ref={dialog}
+      onCancel={(event) => {
+        event.preventDefault()
+        if (!busy) close()
+      }}
+      aria-labelledby="editor-heading"
+    >
+      <form onSubmit={save} className="editor">
+        <div className="dialog-heading">
+          <h2 id="editor-heading">
+            {previous ? 'Betreuung bearbeiten' : 'Betreuung eintragen'}
+          </h2>
+          <button
+            type="button"
+            className="icon-button"
+            aria-label="Schliessen"
+            onClick={close}
+            disabled={busy}
+          >
+            ×
+          </button>
+        </div>
+        {previous?.weekly && (
+          <label>
+            Änderung gilt für
+            <select
+              value={scope}
+              disabled={busy || !!conflict}
+              onChange={(event) =>
+                setScope(
+                  event.target.value === 'FUTURE' ? 'FUTURE' : 'OCCURRENCE',
+                )
+              }
+            >
+              <option value="OCCURRENCE">Nur diesen Termin</option>
+              <option value="FUTURE">Diesen und folgende Termine</option>
+            </select>
+          </label>
+        )}
+        {conflict ? (
+          <section className="warning" aria-labelledby="conflict-heading">
+            <h3 id="conflict-heading">Betreuung überschneidet sich</h3>
+            <p>
+              {recurring && (!previous || scope === 'FUTURE')
+                ? 'Geprüft wurden die ersten 12 Wochen.'
+                : 'Geprüft wurde der gewählte Zeitraum.'}
+            </p>
+            <ul>
+              {conflict.overlaps.map((overlap, index) => (
+                <li key={index}>
+                  {names(overlap.caregiverIds, caregivers)} ·{' '}
+                  {labelShort.format(asDate(overlap.startsAt.slice(0, 10)))}{' '}
+                  {overlap.startsAt.slice(11, 16)} und{' '}
+                  {overlap.otherStartsAt.slice(11, 16)}
+                </li>
+              ))}
+            </ul>
+            <button
+              className="primary"
+              type="button"
+              disabled={busy}
+              onClick={() =>
+                void submit({ ...conflict.payload, confirmOverlap: true })
+              }
+            >
+              Trotzdem speichern
+            </button>
+            <button
+              type="button"
+              className="quiet"
+              disabled={busy}
+              onClick={() => setConflict(undefined)}
+            >
+              Zurück
+            </button>
+          </section>
+        ) : cancel ? (
+          <div className="warning">
+            <p>
+              {scope === 'FUTURE'
+                ? 'Diesen und alle folgenden Termine absagen?'
+                : 'Diesen Termin absagen?'}
+            </p>
+            <button
+              type="button"
+              className="danger"
+              disabled={busy}
+              onClick={() => void submit(payload())}
+            >
+              Absage bestätigen
+            </button>
+            <button
+              type="button"
+              className="quiet"
+              disabled={busy}
+              onClick={() => setCancel(false)}
+            >
+              Zurück
+            </button>
+          </div>
+        ) : (
+          <>
+            <div className="input-row">
+              <label>
+                Beginn
+                <input
+                  type="datetime-local"
+                  value={details.start}
+                  onChange={(event) => update('start', event.target.value)}
+                  required
+                />
+              </label>
+              <label>
+                Ende
+                <input
+                  type="datetime-local"
+                  value={details.end}
+                  onChange={(event) => update('end', event.target.value)}
+                  required
+                />
+              </label>
+            </div>
+            <fieldset>
+              <legend>Wer übernimmt die Betreuung?</legend>
+              <div className="caregivers">
+                {caregivers.map((person) => (
+                  <label key={person.id}>
+                    <input
+                      type="checkbox"
+                      checked={details.caregiverIds.includes(person.id)}
+                      onChange={(event) =>
+                        setDetails({
+                          ...details,
+                          caregiverIds: event.target.checked
+                            ? [...details.caregiverIds, person.id]
+                            : details.caregiverIds.filter(
+                                (id) => id !== person.id,
+                              ),
+                        })
+                      }
+                    />
+                    {person.displayName}
+                  </label>
+                ))}
+              </div>
+            </fieldset>
+            {!previous ? (
+              <label>
+                Wiederholung
+                <select
+                  value={intervalWeeks}
+                  onChange={(event) => {
+                    const value = event.target.value
+                    setIntervalWeeks(value === '2' ? 2 : value === '1' ? 1 : 0)
+                  }}
+                >
+                  <option value={0}>Einmalig</option>
+                  <option value={1}>Wöchentlich</option>
+                  <option value={2}>Alle zwei Wochen</option>
+                </select>
+              </label>
+            ) : previous.weekly && (
+              <p>
+                Wiederholung:{' '}
+                {previous.intervalWeeks === 2 ? 'Alle zwei Wochen' : 'Wöchentlich'}
+              </p>
+            )}
+            {recurring && (!previous || scope === 'FUTURE') && (
+              <label>
+                Wiederholen bis (optional)
+                <input
+                  type="date"
+                  min={details.start.slice(0, 10)}
+                  value={lastDate}
+                  onChange={(event) => setLastDate(event.target.value)}
+                />
+              </label>
+            )}
+            <label>
+              Notiz (optional)
+              <textarea
+                maxLength={500}
+                value={details.note}
+                onChange={(event) => update('note', event.target.value)}
+              />
+            </label>
+            <div className="actions">
+              {previous && (
+                <button
+                  className="quiet danger-text"
+                  type="button"
+                  onClick={() => setCancel(true)}
+                  disabled={busy}
+                >
+                  Betreuung absagen
+                </button>
+              )}
+              <button className="primary" type="submit" disabled={busy}>
+                Speichern
+              </button>
+            </div>
+          </>
+        )}
+        {error && (
+          <p role="alert" className="form-error">
+            {error}
+          </p>
+        )}
+      </form>
+    </dialog>
+  )
+}
+
+createRoot(document.getElementById('root')!).render(<App />)

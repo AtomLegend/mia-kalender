@@ -1,0 +1,29 @@
+services:
+  app:
+    image: ${APP_IMAGE:-mia-kalender:local}
+    build: .
+    ports:
+      - 127.0.0.1:${APP_PORT:-8080}:8080
+    environment:
+      DATABASE_URL: jdbc:postgresql://db:5432/mia
+      DATABASE_USER: mia
+      DATABASE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
+    depends_on:
+      db:
+        condition: service_healthy
+  db:
+    image: postgres:17
+    environment:
+      POSTGRES_DB: mia
+      POSTGRES_USER: mia
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "mia", "-d", "mia"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+volumes:
+  pgdata:

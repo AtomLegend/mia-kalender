@@ -1,0 +1,13 @@
+.git
+.gradle
+.kotlin
+build
+frontend/node_modules
+frontend/dist
+frontend/playwright-report
+frontend/test-results
+.env
+.release.env
+.previous-release.env
+backups
+invite-*.png
