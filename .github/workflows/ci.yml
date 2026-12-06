@@ -93,4 +93,5 @@ jobs:
           image="ghcr.io/${GITHUB_REPOSITORY,,}:${GITHUB_SHA}"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker tag mia-kalender:local "$image"
-          docker push "$image"
+          # Publish the tested server platform as a single image manifest.
+          docker image push --platform linux/amd64 "$image"
