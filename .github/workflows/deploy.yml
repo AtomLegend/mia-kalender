@@ -32,9 +32,19 @@ jobs:
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          [[ "$RELEASE_COMMIT" =~ ^[a-f0-9]{40}$ ]]
-          [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
-          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]]
+
+          invalid=0
+          configuration_error() {
+            printf '::error::%s\n' "$1"
+            invalid=1
+          }
+          [[ "$RELEASE_COMMIT" =~ ^[a-f0-9]{40}$ ]] || configuration_error 'Enter the full SHA of a commit published by CI.'
+          [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || configuration_error 'Set the DEPLOY_HOST Actions variable to the SSH hostname or IPv4 address.'
+          [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || configuration_error 'Set DEPLOY_USER to a valid SSH username or use the workflow default.'
+          [[ -n "$DEPLOY_KEY" ]] || configuration_error 'Set the DEPLOY_KEY Actions secret to the deployment private SSH key.'
+          [[ -n "$DEPLOY_KNOWN_HOSTS" ]] || configuration_error 'Set the DEPLOY_KNOWN_HOSTS Actions secret to the verified SSH host key entry.'
+          if (( invalid )); then exit 1; fi
+
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           digest="$(docker buildx imagetools inspect "$image:$RELEASE_COMMIT" --format '{{json .Manifest}}' | jq -er .digest)"
