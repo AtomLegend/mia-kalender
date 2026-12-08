@@ -45,13 +45,22 @@ jobs:
           [[ -n "$DEPLOY_KNOWN_HOSTS" ]] || configuration_error 'Set the DEPLOY_KNOWN_HOSTS Actions secret to the verified SSH host key entry.'
           if (( invalid )); then exit 1; fi
 
+          umask 077
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/mia_known_hosts"
+          if ! ssh-keygen -F "$DEPLOY_HOST" -f "$RUNNER_TEMP/mia_known_hosts" >/dev/null; then
+            configuration_error 'DEPLOY_KNOWN_HOSTS must contain a host key entry for the exact DEPLOY_HOST value.'
+            exit 1
+          fi
+          printf '%s\n' "${DEPLOY_KEY//$'\r'/}" > "$RUNNER_TEMP/mia_deploy_key"
+          if ! ssh-keygen -y -P '' -f "$RUNNER_TEMP/mia_deploy_key" >/dev/null 2>&1; then
+            configuration_error 'DEPLOY_KEY must contain the complete private SSH key with real line breaks and no passphrase.'
+            exit 1
+          fi
+
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           digest="$(docker buildx imagetools inspect "$image:$RELEASE_COMMIT" --format '{{json .Manifest}}' | jq -er .digest)"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          umask 077
-          printf '%s\n' "$DEPLOY_KEY" > "$RUNNER_TEMP/mia_deploy_key"
-          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/mia_known_hosts"
           ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$RUNNER_TEMP/mia_known_hosts" -i "$RUNNER_TEMP/mia_deploy_key" \
             "$DEPLOY_USER@$DEPLOY_HOST" "/opt/mia-kalender/deploy/release.sh '$image@$digest'"

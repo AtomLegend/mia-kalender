@@ -6,8 +6,18 @@ The GitHub workflow deploys an image that passed CI on `main`. The image built b
 
 1. Use the `kalender-deploy` account for SSH deployments. Install the workflow's public SSH key for this account and give it access to Docker and `/opt/mia-kalender/deploy`. Preserve the executable bit of `release.sh`.
 2. Create `/opt/mia-kalender/deploy/.env` with mode `0600`. Set `DB_PASSWORD` to a strong database secret, `APP_PORT` to a free loopback port, and `PUBLIC_URL` to the public HTTPS origin.
-3. Point your domain to the server and configure the HTTPS proxy to forward to that loopback port. For example, a Caddy site block can use `reverse_proxy 127.0.0.1:8080`. Publish only the proxy port, and keep PostgreSQL on the Compose network.
+3. Point both `werhuetetmia.ch` and `www.werhuetetmia.ch` to the server. Configure Caddy to proxy both hostnames to the app, and set `PUBLIC_URL=https://www.werhuetetmia.ch` for generated invitations. Publish only the proxy ports, and keep PostgreSQL on the Compose network.
 4. If GHCR requires credentials, sign in to `ghcr.io` as `kalender-deploy` using a read-only package credential.
+
+On the server, use this site block in `/etc/caddy/Caddyfile`. Use the port from `APP_PORT` if it differs from 8080.
+
+```caddyfile
+werhuetetmia.ch, www.werhuetetmia.ch {
+    reverse_proxy 127.0.0.1:8080
+}
+```
+
+Validate the file with `sudo caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile` and apply it with `sudo systemctl reload caddy`. Once Caddy obtains the certificates, check that both HTTPS hostnames return `{"status":"UP"}` from `/actuator/health`.
 
 ## Configure GitHub Actions
 
@@ -16,10 +26,18 @@ In the repository's **Settings → Environments → production**, add the values
 | Name | Type | Value |
 | --- | --- | --- |
 | `DEPLOY_HOST` | Variable | SSH hostname or IPv4 address |
-| `DEPLOY_KEY` | Secret | The private SSH key whose public key is installed for `kalender-deploy` |
+| `DEPLOY_KEY` | Secret | The complete private SSH key, with no passphrase, whose public key is installed for `kalender-deploy` |
 | `DEPLOY_KNOWN_HOSTS` | Secret | A verified known-hosts line beginning with the same hostname or IP as `DEPLOY_HOST` |
 
-Obtain the host key through a trusted channel. The workflow defaults to `kalender-deploy`. If `DEPLOY_USER` is already set in GitHub, update it to `kalender-deploy`.
+In a trusted server session, run this command with the exact value of `DEPLOY_HOST`. Paste the full output line into `DEPLOY_KNOWN_HOSTS`.
+
+```sh
+sudo awk -v host='YOUR_DEPLOY_HOST' '{ print host, $1, $2 }' /etc/ssh/ssh_host_ed25519_key.pub
+```
+
+The workflow defaults to `kalender-deploy`. If `DEPLOY_USER` is already set in GitHub, update it to `kalender-deploy`.
+
+Paste the private key into `DEPLOY_KEY` with its original line breaks and both key delimiters. If you use GitHub CLI and the key generated during setup, run `gh secret set DEPLOY_KEY --env production < ~/.ssh/mia-github-deploy`. Omit `--env production` when using repository-level secrets.
 
 Run **Deploy to family server** from `main` and enter the full SHA of a commit published by CI. The script pulls by digest, saves a database dump before updating an existing release, waits for health, and attempts to restart the previous image if the candidate fails. Check `https://your-domain/actuator/health` and sign in from a phone once DNS and TLS are ready.
 
