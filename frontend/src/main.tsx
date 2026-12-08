@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
+import { AdminApp } from './admin'
 import * as api from './api'
 import type {
   Member,
@@ -771,4 +772,7 @@ function Editor({
   )
 }
 
-createRoot(document.getElementById('root')!).render(<App />)
+const adminPage = ['/admin', '/admin/'].includes(location.pathname)
+createRoot(document.getElementById('root')!).render(
+  adminPage ? <AdminApp /> : <App />,
+)

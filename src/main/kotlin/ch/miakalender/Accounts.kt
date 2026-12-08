@@ -20,6 +20,7 @@ import java.util.Base64
 import java.util.HexFormat
 
 data class FamilyMember(val id: String, val displayName: String, val caregiver: Boolean)
+data class IssuedInvitation(val token: String, val expiresAt: OffsetDateTime)
 
 data class FamilyPrincipal(val id: String, val version: Long) : Principal, Serializable {
     override fun getName(): String = id
@@ -31,6 +32,10 @@ class Accounts(private val jdbc: JdbcClient, private val clock: Clock) {
 
     fun caregivers(): List<FamilyMember> = jdbc.sql(
         "SELECT id, display_name, caregiver FROM family_member WHERE caregiver ORDER BY display_name, id"
+    ).query(::readMember).list()
+
+    fun members(): List<FamilyMember> = jdbc.sql(
+        "SELECT id, display_name, caregiver FROM family_member ORDER BY display_name, id"
     ).query(::readMember).list()
 
     fun member(id: String): FamilyMember? = jdbc.sql(
@@ -49,15 +54,16 @@ class Accounts(private val jdbc: JdbcClient, private val clock: Clock) {
     }
 
     @Transactional
-    fun invite(id: String): String {
+    fun invite(id: String): IssuedInvitation {
         requireNotNull(lockAccount(id)) { "Unknown account." }
         val token = Base64.getUrlEncoder().withoutPadding().encodeToString(ByteArray(32).also(random::nextBytes))
         val now = OffsetDateTime.now(clock.withZone(ZoneOffset.UTC))
         jdbc.sql("DELETE FROM invitation WHERE member_id = :id OR expires_at <= :now")
             .param("id", id).param("now", now).update()
+        val expiresAt = now.plusHours(48)
         jdbc.sql("INSERT INTO invitation VALUES (:hash, :id, :expiry, NULL)")
-            .param("hash", hash(token)).param("id", id).param("expiry", now.plusHours(48)).update()
-        return token
+            .param("hash", hash(token)).param("id", id).param("expiry", expiresAt).update()
+        return IssuedInvitation(token, expiresAt)
     }
 
     @Transactional
@@ -96,7 +102,21 @@ class Accounts(private val jdbc: JdbcClient, private val clock: Clock) {
 }
 
 @Service
-class AccountCommands(private val accounts: Accounts, @Value("\${mia.public-url}") private val publicUrl: String) {
+class InvitationLinks(@Value("\${mia.public-url}") private val publicUrl: String) {
+    fun origin(): URI {
+        val origin = URI.create(publicUrl)
+        require(origin.scheme in listOf("https", "http") && origin.host != null &&
+            origin.rawUserInfo == null && origin.rawQuery == null && origin.rawFragment == null &&
+            origin.path in listOf("", "/")) { "PUBLIC_URL must be the website origin." }
+        return origin
+    }
+
+    fun link(origin: URI, invitation: IssuedInvitation): String =
+        origin.toString().trimEnd('/') + "/#invite=" + invitation.token
+}
+
+@Service
+class AccountCommands(private val accounts: Accounts, private val links: InvitationLinks) {
     fun run(args: List<String>) {
         when (args.firstOrNull()) {
             "create" -> {
@@ -106,11 +126,8 @@ class AccountCommands(private val accounts: Accounts, @Value("\${mia.public-url}
             }
             "invite" -> {
                 require(args.size == 2) { usage }
-                val origin = URI.create(publicUrl)
-                require(origin.scheme in listOf("https", "http") && origin.host != null &&
-                    origin.rawUserInfo == null && origin.rawQuery == null && origin.rawFragment == null &&
-                    origin.path in listOf("", "/")) { "PUBLIC_URL must be the website origin." }
-                val url = publicUrl.trimEnd('/') + "/#invite=" + accounts.invite(args[1])
+                val origin = links.origin()
+                val url = links.link(origin, accounts.invite(args[1]))
                 println(url)
                 if (System.getenv("MIA_LINK_ONLY") != "true") printQr(url)
             }

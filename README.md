@@ -30,6 +30,16 @@ The command prints a tappable link and terminal QR. Send the link privately or l
 
 To revoke a person’s existing browser sessions and unused invitations, run `docker compose run --rm app accounts revoke oma-one`. Issue a fresh invitation when they are ready to sign in again.
 
+## Admin page
+
+For the local Compose stack, provision the administrator in a terminal and open [the admin page](http://localhost:8080/admin).
+
+```sh
+docker compose run --rm app admin set-password operator
+```
+
+The command prompts for the password. The admin page lists family permissions and active sessions, creates accounts, displays invitation QR codes and links, and revokes access. For production, follow the [admin setup in the deployment runbook](deploy/README.md#enable-the-admin-page).
+
 ## Local database access
 
 From the repository root, open PostgreSQL while the Compose stack is running.

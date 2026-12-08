@@ -58,7 +58,7 @@ class WebSecurity {
         .securityContext { it.securityContextRepository(contexts) }
         .csrf { it.csrfTokenRepository(csrfTokens) }
         .authorizeHttpRequests {
-            it.requestMatchers("/", "/index.html", "/assets/**", "/actuator/health", "/error").permitAll()
+            it.requestMatchers("/", "/index.html", "/admin", "/admin/", "/assets/**", "/actuator/health", "/error").permitAll()
             it.requestMatchers("/api/auth/csrf", "/api/auth/invite").permitAll()
             it.anyRequest().authenticated()
         }

@@ -10,6 +10,8 @@ services:
       DATABASE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
       PUBLIC_URL: ${PUBLIC_URL:?Set the public HTTPS origin}
       SECURE_COOKIE: "true"
+      FORWARD_HEADERS_STRATEGY: native
+      ADMIN_ENABLED: ${ADMIN_ENABLED:-false}
     depends_on:
       db:
         condition: service_healthy

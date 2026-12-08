@@ -1,0 +1,67 @@
+.admin-home {
+  color: var(--ink);
+  text-decoration: none;
+}
+
+.admin-login.editor {
+  padding: 1.25rem 0 0;
+}
+
+.admin-card {
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 0.8rem;
+}
+
+.admin-page form {
+  margin-bottom: 1.25rem;
+}
+
+.admin-page .toolbar {
+  margin-top: 1.25rem;
+}
+
+.admin-members {
+  display: grid;
+  gap: 0.8rem;
+}
+
+.admin-member {
+  padding: 1rem;
+}
+
+.admin-member header span,
+.admin-member dt {
+  color: var(--muted);
+}
+
+.admin-member dl {
+  display: grid;
+  gap: 0.55rem;
+  grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr));
+  margin-block: 0.8rem;
+}
+
+.admin-member dd,
+.admin-member h4 {
+  margin: 0;
+}
+
+.admin-member ul {
+  padding-left: 1.2rem;
+  margin: 0.25rem 0;
+}
+
+.admin-member-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem;
+  margin-top: 0.8rem;
+}
+
+.admin-qr {
+  display: block;
+  width: min(100%, 16rem);
+  height: auto;
+  margin-inline: auto;
+}

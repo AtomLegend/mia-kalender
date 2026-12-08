@@ -2,7 +2,7 @@ package ch.miakalender
 
 import org.springframework.boot.WebApplicationType
 import org.springframework.boot.autoconfigure.SpringBootApplication
-import org.springframework.boot.autoconfigure.security.servlet.UserDetailsServiceAutoConfiguration
+import org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoConfiguration
 import org.springframework.boot.builder.SpringApplicationBuilder
 import org.springframework.context.annotation.Bean
 import java.time.Clock
@@ -15,10 +15,12 @@ class Application {
 
 fun main(args: Array<String>) {
     val app = SpringApplicationBuilder(Application::class.java)
-    if (args.firstOrNull() == "accounts") {
+    val command = args.firstOrNull()
+    if (command == "accounts" || command == "admin") {
         app.web(WebApplicationType.NONE).logStartupInfo(false)
             .run("--spring.main.banner-mode=off", "--logging.level.root=ERROR").use {
-                it.getBean(AccountCommands::class.java).run(args.drop(1))
+                if (command == "accounts") it.getBean(AccountCommands::class.java).run(args.drop(1))
+                else it.getBean(AdminCommands::class.java).run(args.drop(1))
             }
     } else {
         app.run(*args)

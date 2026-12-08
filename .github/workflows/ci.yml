@@ -45,7 +45,9 @@ jobs:
         env:
           DB_PASSWORD: disposable-ci-database-password
           MIA_E2E_RESTART: 'true'
+          MIA_E2E_ADMIN_PASSWORD: disposable-admin-e2e-password
         run: |
+          python3 frontend/e2e/provision-admin.py docker compose run --rm app admin set-password test-owner
           docker compose run --rm -T app accounts create test-parent 'Test Parent'
           docker compose run --rm -T app accounts create test-oma 'Test Oma' --caregiver
           docker compose run --rm -T app accounts create test-opa 'Test Opa' --caregiver

@@ -1,7 +1,11 @@
 package ch.miakalender
 
-import com.fasterxml.jackson.databind.JsonNode
-import com.fasterxml.jackson.databind.ObjectMapper
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.ObjectMapper
 import org.flywaydb.core.Flyway
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.BeforeEach
@@ -13,7 +17,7 @@ import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import org.springframework.web.server.ResponseStatusException
-import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.postgresql.PostgreSQLContainer
 import java.net.CookieManager
 import java.net.URI
 import java.net.http.HttpClient
@@ -24,10 +28,11 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import javax.sql.DataSource
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["mia.admin-enabled=true"])
 class ApplicationIntegrationTest {
     @Autowired lateinit var jdbc: JdbcClient
     @Autowired lateinit var accounts: Accounts
+    @Autowired lateinit var admins: AdminAccounts
     @Autowired lateinit var schedule: Schedule
     @Autowired lateinit var mapper: ObjectMapper
     @Autowired lateinit var dataSource: DataSource
@@ -35,7 +40,7 @@ class ApplicationIntegrationTest {
 
     @BeforeEach
     fun reset() {
-        jdbc.sql("TRUNCATE family_member, spring_session, care_shift CASCADE").update()
+        jdbc.sql("TRUNCATE family_member, spring_session, care_shift, admin_account, admin_login_limit CASCADE").update()
         jdbc.sql("UPDATE schedule_revision SET revision = 0").update()
         accounts.create("parent", "Parent", false)
         accounts.create("oma", "Oma", true)
@@ -47,14 +52,14 @@ class ApplicationIntegrationTest {
     @Test
     fun `login needs CSRF and a fresh invitation and revocation invalidates sessions`() {
         val client = browser()
-        val token = accounts.invite("parent")
+        val token = accounts.invite("parent").token
         assertEquals(401, client.get("/api/auth/session").statusCode())
         assertEquals(403, client.post("/api/auth/invite", mapOf("token" to token), csrf = false).statusCode())
         assertEquals(200, client.post("/api/auth/invite", mapOf("token" to token)).statusCode())
-        assertEquals("parent", client.get("/api/auth/session").json()["member"]["id"].asText())
+        assertEquals("parent", client.get("/api/auth/session").json()["member"]["id"].stringValue())
         assertEquals(4, client.get("/api/auth/session").json()["caregivers"].size())
         assertEquals(401, browser().post("/api/auth/invite", mapOf("token" to token)).statusCode())
-        val replacement = accounts.invite("parent")
+        val replacement = accounts.invite("parent").token
         accounts.revoke("parent")
         assertEquals(401, client.get("/api/auth/session").statusCode())
         assertEquals(401, browser().post("/api/auth/invite", mapOf("token" to replacement)).statusCode())
@@ -62,10 +67,10 @@ class ApplicationIntegrationTest {
 
     @Test
     fun `expired invitations are rejected and concurrent redemption succeeds only once`() {
-        val expired = accounts.invite("parent")
+        val expired = accounts.invite("parent").token
         jdbc.sql("UPDATE invitation SET expires_at = NOW() - INTERVAL '1 minute'").update()
         assertNull(accounts.redeem(expired))
-        val fresh = accounts.invite("parent")
+        val fresh = accounts.invite("parent").token
         Executors.newFixedThreadPool(2).use { threads ->
             val start = CountDownLatch(1)
             val results = (1..2).map { threads.submit<FamilyPrincipal?> { start.await(); accounts.redeem(fresh) } }
@@ -77,11 +82,11 @@ class ApplicationIntegrationTest {
     @Test
     fun `revoked browser can sign in anew and sessions expire after their absolute lifetime`() {
         val client = browser()
-        val one = client.post("/api/auth/invite", mapOf("token" to accounts.invite("parent")))
+        val one = client.post("/api/auth/invite", mapOf("token" to accounts.invite("parent").token))
         assertEquals(200, one.statusCode())
         assertEquals(204, client.post("/api/auth/logout").statusCode())
         assertEquals(401, client.get("/api/auth/session").statusCode())
-        val second = client.post("/api/auth/invite", mapOf("token" to accounts.invite("parent")))
+        val second = client.post("/api/auth/invite", mapOf("token" to accounts.invite("parent").token))
         assertEquals(200, second.statusCode())
 
         val sessionId = jdbc.sql("SELECT primary_id FROM spring_session WHERE principal_name = 'parent'")
@@ -149,7 +154,7 @@ class ApplicationIntegrationTest {
     }
 
     @Test
-    fun `migration preserves the interval of one-off and weekly shifts`() {
+    fun `migrations preserve family data and reset legacy serialized sessions`() {
         val schema = "interval_test_" + UUID.randomUUID().toString().replace("-", "")
         val flyway = Flyway.configure().dataSource(dataSource).schemas(schema).defaultSchema(schema)
         try {
@@ -164,6 +169,22 @@ class ApplicationIntegrationTest {
             val migrated = jdbc.sql("SELECT weekly, interval_weeks FROM $schema.care_shift ORDER BY starts_at")
                 .query { row, _ -> row.getBoolean("weekly") to row.getInt("interval_weeks") }.list()
             assertEquals(listOf(false to 1, true to 1), migrated)
+
+            jdbc.sql("INSERT INTO $schema.family_member (id, display_name, caregiver) VALUES ('oma', 'Oma', true)").update()
+            jdbc.sql("INSERT INTO $schema.invitation (token_hash, member_id, expires_at) VALUES ('test-hash', 'oma', now() + interval '1 day')").update()
+            jdbc.sql("""
+                INSERT INTO $schema.spring_session
+                    (primary_id, session_id, creation_time, last_access_time, max_inactive_interval, expiry_time, principal_name)
+                VALUES ('legacy-1', 'legacy-cookie', 1, 1, 3600, 3600001, 'oma')
+            """).update()
+            jdbc.sql("INSERT INTO $schema.spring_session_attributes VALUES ('legacy-1', 'SPRING_SECURITY_CONTEXT', decode('abcd', 'hex'))").update()
+            flyway.target("3").load().migrate()
+            val retained = jdbc.sql("""
+                SELECT (SELECT count(*) FROM $schema.family_member), (SELECT count(*) FROM $schema.invitation),
+                       (SELECT count(*) FROM $schema.care_shift), (SELECT count(*) FROM $schema.spring_session),
+                       (SELECT count(*) FROM $schema.spring_session_attributes), (SELECT count(*) FROM $schema.admin_account)
+            """).query { row, _ -> (1..6).map(row::getLong) }.single()
+            assertEquals(listOf(1L, 1L, 2L, 0L, 0L, 0L), retained)
         } finally {
             jdbc.sql("DROP SCHEMA IF EXISTS $schema CASCADE").update()
         }
@@ -213,6 +234,107 @@ class ApplicationIntegrationTest {
         assertEquals(4L, schedule.change(ShiftChange(3, twoWeeks, confirmOverlap = true)))
     }
 
+    @Test
+    fun `family and admin sessions have independent permissions and coexist`() {
+        admins.setPassword("operator", adminPassword)
+        val admin = browser()
+        val family = browser()
+        val range = "/api/schedule?from=2026-12-01&until=2026-12-21"
+        val login = mapOf("username" to "operator", "password" to adminPassword)
+
+        assertEquals(401, browser().get("/api/admin/members").statusCode())
+        assertEquals(403, admin.post("/api/admin/login", login, csrf = false).statusCode())
+        assertEquals(200, family.post("/api/auth/invite", mapOf("token" to accounts.invite("parent").token)).statusCode())
+        assertEquals(401, family.get("/api/admin/members").statusCode())
+        assertEquals(401, family.post("/api/admin/members/parent/invitations").statusCode())
+        assertEquals(200, admin.post("/api/admin/login", login).statusCode())
+        assertEquals(401, admin.get(range).statusCode())
+        assertEquals(403, admin.post("/api/admin/members/parent/invitations", csrf = false).statusCode())
+        assertEquals(200, admin.post("/api/auth/invite", mapOf("token" to accounts.invite("parent").token)).statusCode())
+        assertEquals(200, admin.get(range).statusCode())
+        assertEquals(200, admin.get("/api/admin/members").statusCode())
+        assertEquals(204, admin.post("/api/admin/logout").statusCode())
+        assertEquals(401, admin.get("/api/admin/members").statusCode())
+        assertEquals(200, admin.get(range).statusCode())
+    }
+
+    @Test
+    fun `admin creates QR invitations and replacement leaves existing sessions active until revoked`() {
+        admins.setPassword("operator", adminPassword)
+        val admin = browser()
+        assertEquals(200, admin.post("/api/admin/login", mapOf("username" to "operator", "password" to adminPassword)).statusCode())
+        val member = mapOf("id" to "new-carer", "displayName" to "New Carer", "caregiver" to true)
+        val created = admin.post("/api/admin/members", member)
+        assertEquals(201, created.statusCode())
+        assertEquals("no-cache, no-store, max-age=0, must-revalidate", created.headers().firstValue("Cache-Control").orElse(""))
+        val rows = created.json()["qrRows"].values().map { it.stringValue() }
+        val size = rows.size * 4
+        val pixels = IntArray(size * size) { index ->
+            if (rows[index / size / 4][index % size / 4] == '1') 0x000000 else 0xffffff
+        }
+        val qr = BinaryBitmap(HybridBinarizer(RGBLuminanceSource(size, size, pixels)))
+        assertEquals(created.json()["url"].stringValue(), QRCodeReader().decode(qr).text)
+        assertEquals(409, admin.post("/api/admin/members", member).statusCode())
+
+        val first = browser()
+        val second = browser()
+        fun receive(client: Browser, issuance: JsonNode): Int {
+            val value = issuance["url"].stringValue().substringAfter("#invite=")
+            return client.post("/api/auth/invite", mapOf("token" to value)).statusCode()
+        }
+        fun replace() = admin.post("/api/admin/members/new-carer/invitations").json()
+        assertEquals(200, receive(first, created.json()))
+        val replaced = replace()
+        val current = replace()
+        assertEquals(401, receive(second, replaced))
+        assertEquals(200, receive(second, current))
+
+        val summary = admin.get("/api/admin/members").json()["members"].first { it["id"].stringValue() == "new-carer" }
+        assertEquals(2, summary["expiresAt"].size())
+        assertTrue(summary["caregiver"].booleanValue())
+        assertFalse(summary.has("sessionId"))
+        assertEquals(200, first.get("/api/auth/session").statusCode())
+
+        val outstanding = replace()
+        assertEquals(204, admin.post("/api/admin/members/new-carer/revoke").statusCode())
+        assertEquals(401, receive(browser(), outstanding))
+        assertEquals(401, first.get("/api/auth/session").statusCode())
+        assertEquals(401, second.get("/api/auth/session").statusCode())
+    }
+
+    @Test
+    fun `password reset revokes sessions and throttling is independent of username`() {
+        admins.setPassword("operator", adminPassword)
+        val client = browser()
+        fun login(name: String, password: String = adminPassword) =
+            client.post("/api/admin/login", mapOf("username" to name, "password" to password)).statusCode()
+
+        assertEquals(200, login("operator"))
+        admins.setPassword("operator", "a-different-long-password")
+        assertEquals(401, client.get("/api/admin/session").statusCode())
+        assertEquals(401, login("operator"))
+        repeat(3) { assertEquals(401, login("unknown-$it")) }
+        assertEquals(429, login("operator", "a-different-long-password"))
+        jdbc.sql("UPDATE admin_login_limit SET window_ends_at = now() - interval '1 second'").update()
+        assertEquals(200, login("operator", "a-different-long-password"))
+    }
+
+    @Test
+    fun `admin sessions enforce both lifetimes and reject oversized login bodies`() {
+        admins.setPassword("operator", adminPassword)
+        val client = browser()
+        val login = mapOf("username" to "operator", "password" to adminPassword)
+        assertEquals(413, client.post("/api/admin/login", login + ("padding" to "x".repeat(4_096))).statusCode())
+        assertEquals(200, client.post("/api/admin/login", login).statusCode())
+        jdbc.sql("UPDATE admin_session SET last_seen_at = now() - interval '31 minutes'").update()
+        assertEquals(401, client.get("/api/admin/session").statusCode())
+        assertEquals(200, client.post("/api/admin/login", login).statusCode())
+        jdbc.sql("UPDATE admin_session SET created_at = now() - interval '9 hours'").update()
+        assertEquals(401, client.get("/api/admin/session").statusCode())
+    }
+
+    private val adminPassword = "test-password-long-enough"
+
     private fun browser(): Browser = Browser(HttpClient.newBuilder().cookieHandler(CookieManager()).build())
 
     private inner class Browser(private val client: HttpClient) {
@@ -222,8 +344,8 @@ class ApplicationIntegrationTest {
         fun post(path: String, body: Any = emptyMap<String, String>(), csrf: Boolean = true): HttpResponse<String> {
             val builder = HttpRequest.newBuilder(uri(path)).header("Content-Type", "application/json")
             if (csrf) {
-                val token = get("/api/auth/csrf").json()
-                builder.header(token["header"].asText(), token["token"].asText())
+                val token = get(if (path.startsWith("/api/admin/")) "/api/admin/csrf" else "/api/auth/csrf").json()
+                builder.header(token["header"].stringValue(), token["token"].stringValue())
             }
             return client.send(builder.POST(HttpRequest.BodyPublishers.ofString(mapper.writeValueAsString(body))).build(),
                 HttpResponse.BodyHandlers.ofString())

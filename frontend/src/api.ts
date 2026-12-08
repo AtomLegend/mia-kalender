@@ -62,8 +62,12 @@ async function json<T>(path: string, init?: RequestInit): Promise<T> {
   return response.status === 204 ? (undefined as T) : response.json()
 }
 
-async function post<T>(path: string, payload?: unknown): Promise<T> {
-  const csrf = await json<{ header: string; token: string }>('/api/auth/csrf')
+async function post<T>(
+  path: string,
+  payload?: unknown,
+  csrfPath = '/api/auth/csrf',
+): Promise<T> {
+  const csrf = await json<{ header: string; token: string }>(csrfPath)
   return json<T>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [csrf.header]: csrf.token },
@@ -81,3 +85,41 @@ export const schedule = (from: string, until: string, signal: AbortSignal) =>
   })
 export const changeShift = (change: ShiftChange) =>
   post<{ revision: number }>('/api/schedule/changes', change)
+
+export interface AdminMember {
+  id: string
+  displayName: string
+  caregiver: boolean
+  expiresAt: string[]
+}
+
+export interface AdminMemberList {
+  serverNow: string
+  members: AdminMember[]
+}
+
+export interface AdminInvitation {
+  accountId: string
+  url: string
+  expiresAt: string
+  qrRows: string[]
+}
+
+const adminPost = <T>(path: string, body?: unknown) =>
+  post<T>('/api/admin' + path, body, '/api/admin/csrf')
+
+export const admin = {
+  session: () => json<{ username: string }>('/api/admin/session'),
+  login: (username: string, password: string) =>
+    adminPost<{ username: string }>('/login', { username, password }),
+  logout: () => adminPost<void>('/logout'),
+  members: () => json<AdminMemberList>('/api/admin/members'),
+  create: (member: Pick<AdminMember, 'id' | 'displayName' | 'caregiver'>) =>
+    adminPost<AdminInvitation>('/members', member),
+  invite: (id: string) =>
+    adminPost<AdminInvitation>(
+      '/members/' + encodeURIComponent(id) + '/invitations',
+    ),
+  revoke: (id: string) =>
+    adminPost<void>('/members/' + encodeURIComponent(id) + '/revoke'),
+}

@@ -13,7 +13,9 @@ On the server, use this site block in `/etc/caddy/Caddyfile`. Use the port from 
 
 ```caddyfile
 werhuetetmia.ch, www.werhuetetmia.ch {
-    reverse_proxy 127.0.0.1:8080
+    reverse_proxy 127.0.0.1:8080 {
+        header_up -Forwarded
+    }
 }
 ```
 
@@ -41,6 +43,27 @@ Paste the private key into `DEPLOY_KEY` with its original line breaks and both k
 
 Run **Deploy to family server** from `main` and enter the full SHA of a commit published by CI. The script pulls by digest, saves a database dump before updating an existing release, waits for health, and attempts to restart the previous image if the candidate fails. Check `https://your-domain/actuator/health` and sign in from a phone once DNS and TLS are ready.
 
+## Enable the admin page
+
+Before deploying the Spring Boot 4 release, tell family members that they will need to sign in again. Migration V3 clears existing browser sessions once. Family accounts, shifts, and unused invitations are retained.
+
+Install the updated production `compose.yaml` and deploy the new image with `ADMIN_ENABLED=false`. Verify that the HTTPS address in `PUBLIC_URL` works and that Caddy is the only public entry point to the app. Use the proxy block above so the login limiter receives the address that Caddy supplies. The app uses Tomcat's native forwarded-header handling in production.
+
+From the deployment directory, set the administrator's password in an interactive terminal. If the account already exists, this command replaces its credentials and revokes its admin sessions. It prompts for the password twice.
+
+```sh
+docker compose -p mia-kalender --env-file .env --env-file .release.env \
+  run --rm app admin set-password operator
+```
+
+Set `ADMIN_ENABLED=true` in the production `.env`, then start the app with the new setting.
+
+```sh
+docker compose -p mia-kalender --env-file .env --env-file .release.env up -d --wait app
+```
+
+Open `/admin` on the HTTPS origin. To disable admin access, set `ADMIN_ENABLED=false` and recreate the app with the same command. Keep the password in your password manager.
+
 ## Accounts and recovery
 
 From the deployment directory, prefix the account commands in the repository README with the two production configuration files:
@@ -52,6 +75,8 @@ docker compose -p mia-kalender --env-file .env --env-file .release.env run --rm 
 Keep protected copies of the database dumps outside the deployment host. Backups contain family information and authentication records. To roll back the application when the schema is compatible, read the previous digest from `.previous-release.env` and pass it to `./release.sh`.
 
 Once an every-two-weeks shift exists, an image from before migration V2 will display that shift as weekly. To return to a pre-V2 image, use the pre-upgrade backup and account for changes made since the backup.
+
+Before returning to a Spring Boot 3 image, stop the app and clear `spring_session` and `admin_session` in PostgreSQL if migration V3 is present. The Spring Boot 3 image and the upgraded image use different serialized family session data. Keep admin access disabled on the rollback image and have users sign in again.
 
 To recover from an incompatible migration or database failure, stop the app, choose the backup made immediately before the affected release, and restore it into an empty database or a disposable recovery database first. For an in-place restore during a maintenance window, the following command removes and recreates the objects in the dump and can overwrite changes made since the backup:
 
