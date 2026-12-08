@@ -6,6 +6,7 @@ frontend/dist/
 frontend/playwright-report/
 frontend/test-results/
 .env
+/deploy/.env.????????
 .release.env
 .previous-release.env
 .deploy.lock

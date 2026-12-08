@@ -5,7 +5,7 @@ The GitHub workflow deploys an image that passed CI on `main`. The image built b
 ## Prepare the server
 
 1. Use the `kalender-deploy` account for SSH deployments. Install the workflow's public SSH key for this account and give it access to Docker and `/opt/mia-kalender/deploy`. Preserve the executable bit of `release.sh`.
-2. Create `/opt/mia-kalender/deploy/.env` with mode `0600`. Set `DB_PASSWORD` to a strong database secret, `APP_PORT` to a free loopback port, and `PUBLIC_URL` to the public HTTPS origin.
+2. Install the current `deploy/release.sh` and `deploy/compose.yaml` in `/opt/mia-kalender/deploy/`. On a fresh installation, deployment creates `.env` with mode `0600`, a generated database password, loopback port 8080, and `https://www.werhuetetmia.ch` as the public origin. It reuses an existing `.env`. Keep a protected copy so you can recover an existing database if the file is lost.
 3. Point both `werhuetetmia.ch` and `www.werhuetetmia.ch` to the server. Configure Caddy to proxy both hostnames to the app, and set `PUBLIC_URL=https://www.werhuetetmia.ch` for generated invitations. Publish only the proxy ports, and keep PostgreSQL on the Compose network.
 4. If GHCR requires credentials, sign in to `ghcr.io` as `kalender-deploy` using a read-only package credential.
 
@@ -47,22 +47,15 @@ Run **Deploy to family server** from `main` and enter the full SHA of a commit p
 
 Before deploying the Spring Boot 4 release, tell family members that they will need to sign in again. Migration V3 clears existing browser sessions once. Family accounts, shifts, and unused invitations are retained.
 
-Install the updated production `compose.yaml` and deploy the new image with `ADMIN_ENABLED=false`. Verify that the HTTPS address in `PUBLIC_URL` works and that Caddy is the only public entry point to the app. Use the proxy block above so the login limiter receives the address that Caddy supplies. The app uses Tomcat's native forwarded-header handling in production.
+Install the updated production `compose.yaml` and deploy the new image with **Admin page access** set to `disable`. Verify that the HTTPS address in `PUBLIC_URL` works and that Caddy is the only public entry point to the app. Use the proxy block above so the login limiter receives the address that Caddy supplies. The app uses Tomcat's native forwarded-header handling in production.
 
-From the deployment directory, set the administrator's password in an interactive terminal. If the account already exists, this command replaces its credentials and revokes its admin sessions. It prompts for the password twice.
-
-```sh
-docker compose -p mia-kalender --env-file .env --env-file .release.env \
-  run --rm app admin set-password operator
-```
-
-Set `ADMIN_ENABLED=true` in the production `.env`, then start the app with the new setting.
+Set the administrator's password in an interactive server terminal. The release script loads the production configuration and the current image digest. If the account already exists, this command replaces its credentials and revokes its admin sessions. It prompts for the password twice.
 
 ```sh
-docker compose -p mia-kalender --env-file .env --env-file .release.env up -d --wait app
+/opt/mia-kalender/deploy/release.sh admin set-password operator
 ```
 
-Open `/admin` on the HTTPS origin. To disable admin access, set `ADMIN_ENABLED=false` and recreate the app with the same command. Keep the password in your password manager.
+Run **Deploy to family server** again with the same commit and set **Admin page access** to `enable`. Open `/admin` on the HTTPS origin. Use `disable` to turn off the page or leave `keep` selected on routine deployments. Keep the password in your password manager.
 
 ## Accounts and recovery
 

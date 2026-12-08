@@ -2,25 +2,76 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-unset APP_IMAGE
-
-image=${1:-}
-if [[ ! $image =~ ^ghcr\.io/[a-z0-9_.-]+/[a-z0-9_.-]+@sha256:[a-f0-9]{64}$ ]]; then
-  echo 'Provide the GHCR image with its sha256 digest.' >&2
-  exit 2
-fi
-
-exec 9>.deploy.lock
-flock -n 9
-release=$(mktemp .release.XXXXXXXX)
-trap 'rm -f -- "$release"' EXIT
-printf 'APP_IMAGE=%s\n' "$image" > "$release"
+unset APP_IMAGE ADMIN_ENABLED
 
 compose() {
   local configuration=$1
   shift
   docker compose -p mia-kalender --env-file .env --env-file "$configuration" "$@"
 }
+
+image=${1:-}
+if [[ "$image" == admin ]]; then
+  if [[ ! -f .env || ! -f .release.env ]]; then
+    echo 'The production configuration is incomplete. Deploy a release before setting up the administrator.' >&2
+    exit 2
+  fi
+  exec 9>.deploy.lock
+  flock -n 9
+  shift
+  compose .release.env run --rm app admin "$@"
+  exit
+fi
+if [[ "$image" == deploy ]]; then
+  shift
+  image=${1:-}
+fi
+
+if [[ ! $image =~ ^ghcr\.io/[a-z0-9_.-]+/[a-z0-9_.-]+@sha256:[a-f0-9]{64}$ ]]; then
+  echo 'Provide the GHCR image with its sha256 digest.' >&2
+  exit 2
+fi
+admin_mode=${2:-keep}
+case "$admin_mode" in
+  keep|enable|disable) ;;
+  *) echo 'Choose keep, enable, or disable for admin access.' >&2; exit 2 ;;
+esac
+
+exec 9>.deploy.lock
+flock -n 9
+release=$(mktemp .release.XXXXXXXX)
+environment=''
+cleanup() {
+  rm -f -- "$release"
+  if [[ -n "$environment" ]]; then rm -f -- "$environment"; fi
+}
+trap cleanup EXIT
+
+if [[ ! -f .env ]]; then
+  volumes=$(docker volume ls --filter name=mia-kalender_pgdata --format '{{.Name}}')
+  if [[ -e .env || -L .env || -e .release.env || -e .previous-release.env ]] ||
+      grep -Fxq 'mia-kalender_pgdata' <<< "$volumes"; then
+    echo 'Production .env is missing or unusable for an existing installation. Restore the original file before deploying.' >&2
+    exit 1
+  fi
+  environment=$(mktemp .env.XXXXXXXX)
+  password=$(od -An -N32 -tx1 /dev/urandom | tr -d '[:space:]')
+  [[ "$password" =~ ^[a-f0-9]{64}$ ]]
+  printf 'DB_PASSWORD=%s\nPUBLIC_URL=https://www.werhuetetmia.ch\nAPP_PORT=8080\n' "$password" > "$environment"
+  mv -- "$environment" .env
+  environment=''
+fi
+
+printf 'APP_IMAGE=%s\n' "$image" > "$release"
+case "$admin_mode" in
+  enable) printf 'ADMIN_ENABLED=true\n' >> "$release" ;;
+  disable) printf 'ADMIN_ENABLED=false\n' >> "$release" ;;
+  keep)
+    if [[ -f .release.env ]]; then
+      grep -Ex 'ADMIN_ENABLED=(true|false)' .release.env >> "$release" || [[ $? == 1 ]]
+    fi
+    ;;
+esac
 
 compose "$release" pull app
 if [[ -f .release.env ]]; then

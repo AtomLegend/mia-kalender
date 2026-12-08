@@ -6,6 +6,11 @@ on:
         description: Full SHA of a commit published by CI
         required: true
         type: string
+      admin_access:
+        description: Admin page access
+        type: choice
+        default: keep
+        options: [keep, enable, disable]
 
 permissions:
   contents: read
@@ -25,6 +30,7 @@ jobs:
       - name: Resolve the published image and deploy over SSH
         env:
           RELEASE_COMMIT: ${{ inputs.commit }}
+          ADMIN_ACCESS: ${{ inputs.admin_access }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           DEPLOY_USER: ${{ vars.DEPLOY_USER || 'kalender-deploy' }}
@@ -39,6 +45,7 @@ jobs:
             invalid=1
           }
           [[ "$RELEASE_COMMIT" =~ ^[a-f0-9]{40}$ ]] || configuration_error 'Enter the full SHA of a commit published by CI.'
+          [[ "$ADMIN_ACCESS" =~ ^(keep|enable|disable)$ ]] || configuration_error 'Choose keep, enable, or disable for admin access.'
           [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || configuration_error 'Set the DEPLOY_HOST Actions variable to the SSH hostname or IPv4 address.'
           [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || configuration_error 'Set DEPLOY_USER to a valid SSH username or use the workflow default.'
           [[ -n "$DEPLOY_KEY" ]] || configuration_error 'Set the DEPLOY_KEY Actions secret to the deployment private SSH key.'
@@ -63,4 +70,4 @@ jobs:
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
           ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$RUNNER_TEMP/mia_known_hosts" -i "$RUNNER_TEMP/mia_deploy_key" \
-            "$DEPLOY_USER@$DEPLOY_HOST" "/opt/mia-kalender/deploy/release.sh '$image@$digest'"
+            "$DEPLOY_USER@$DEPLOY_HOST" "/opt/mia-kalender/deploy/release.sh deploy '$image@$digest' '$ADMIN_ACCESS'"
