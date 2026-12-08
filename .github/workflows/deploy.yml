@@ -27,6 +27,9 @@ jobs:
     timeout-minutes: 10
     environment: production
     steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
       - name: Resolve the published image and deploy over SSH
         env:
           RELEASE_COMMIT: ${{ inputs.commit }}
@@ -68,6 +71,35 @@ jobs:
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           digest="$(docker buildx imagetools inspect "$image:$RELEASE_COMMIT" --format '{{json .Manifest}}' | jq -er .digest)"
           [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
-          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+          install_and_deploy=$(cat <<'REMOTE'
+          set -euo pipefail
+          umask 077
+          cd /opt/mia-kalender/deploy
+          if [[ ! -w . ]]; then
+            echo "The deployment SSH account needs write access to /opt/mia-kalender/deploy." >&2
+            exit 1
+          fi
+          staging=$(mktemp -d .deployment-files.XXXXXXXX)
+          cleanup() {
+            rm -f -- "$staging/release.sh" "$staging/compose.yaml"
+            rmdir -- "$staging"
+          }
+          trap cleanup EXIT
+          tar -xf - -C "$staging" -- release.sh compose.yaml
+          bash -n "$staging/release.sh"
+          test -s "$staging/compose.yaml"
+          chmod 0755 "$staging/release.sh"
+          chmod 0644 "$staging/compose.yaml"
+          (
+            flock -n 9
+            mv -fT -- "$staging/compose.yaml" compose.yaml
+            mv -fT -- "$staging/release.sh" release.sh
+          ) 9>.deploy.lock
+          ./release.sh deploy "$@"
+          REMOTE
+          )
+
+          tar -C deploy -cf - release.sh compose.yaml | \
+            ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$RUNNER_TEMP/mia_known_hosts" -i "$RUNNER_TEMP/mia_deploy_key" \
-            "$DEPLOY_USER@$DEPLOY_HOST" "/opt/mia-kalender/deploy/release.sh deploy '$image@$digest' '$ADMIN_ACCESS'"
+            "$DEPLOY_USER@$DEPLOY_HOST" "bash -c '$install_and_deploy' -- '$image@$digest' '$ADMIN_ACCESS'"
