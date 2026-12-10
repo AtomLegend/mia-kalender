@@ -84,7 +84,20 @@ if [[ -f .release.env ]]; then
   fi
 fi
 
-if ! compose "$release" up -d --wait --wait-timeout 120; then
+start_release() {
+  compose "$release" up -d --wait --wait-timeout 120 || return
+  if grep -Fxq 'ADMIN_ENABLED=true' "$release"; then
+    if ! compose "$release" exec -T app curl --fail --fail-early --silent --show-error --max-time 10 \
+      --output /dev/null http://127.0.0.1:8080/admin \
+      --output /dev/null http://127.0.0.1:8080/api/admin/csrf; then
+      echo 'Admin access was enabled for this release, but the sign-in page or its API is unavailable.' >&2
+      return 1
+    fi
+    echo 'Verified the admin sign-in page and API.'
+  fi
+}
+
+if ! start_release; then
   echo 'Release health check failed. See the app logs and the restore section of the runbook.' >&2
   compose "$release" logs --tail=80 app || true
   if [[ -f .release.env ]]; then
