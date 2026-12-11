@@ -18,4 +18,3 @@ management:
 mia:
   public-url: ${PUBLIC_URL:http://localhost:8080}
   secure-cookie: ${SECURE_COOKIE:false}
-  admin-enabled: ${ADMIN_ENABLED:false}

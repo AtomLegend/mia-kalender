@@ -38,7 +38,7 @@ For the local Compose stack, provision the administrator in a terminal and open 
 docker compose run --rm app admin set-password operator
 ```
 
-The command prompts for the password. The admin page lists family permissions and active sessions, creates accounts, displays invitation QR codes and links, and revokes access. For production, follow the [admin setup in the deployment runbook](deploy/README.md#enable-the-admin-page).
+The command prompts for the password. The admin page lists family permissions and active sessions, creates accounts, displays invitation QR codes and links, and revokes access. For production, follow the [admin setup in the deployment runbook](deploy/README.md#set-up-the-administrator).
 
 ## Local database access
 

@@ -2,11 +2,16 @@
 set -euo pipefail
 umask 077
 cd -- "$(dirname -- "${BASH_SOURCE[0]}")"
-unset APP_IMAGE ADMIN_ENABLED
+unset APP_IMAGE
 
 compose() {
   local configuration=$1
   shift
+  if [[ "$configuration" == .release.env && -f "${PREVIOUS_COMPOSE_FILE:-}" ]]; then
+    docker compose -p mia-kalender --project-directory "$PWD" -f "$PREVIOUS_COMPOSE_FILE" \
+      --env-file .env --env-file "$configuration" "$@"
+    return
+  fi
   docker compose -p mia-kalender --env-file .env --env-file "$configuration" "$@"
 }
 
@@ -31,12 +36,6 @@ if [[ ! $image =~ ^ghcr\.io/[a-z0-9_.-]+/[a-z0-9_.-]+@sha256:[a-f0-9]{64}$ ]]; t
   echo 'Provide the GHCR image with its sha256 digest.' >&2
   exit 2
 fi
-admin_mode=${2:-keep}
-case "$admin_mode" in
-  keep|enable|disable) ;;
-  *) echo 'Choose keep, enable, or disable for admin access.' >&2; exit 2 ;;
-esac
-
 exec 9>.deploy.lock
 flock -n 9
 release=$(mktemp .release.XXXXXXXX)
@@ -63,15 +62,6 @@ if [[ ! -f .env ]]; then
 fi
 
 printf 'APP_IMAGE=%s\n' "$image" > "$release"
-case "$admin_mode" in
-  enable) printf 'ADMIN_ENABLED=true\n' >> "$release" ;;
-  disable) printf 'ADMIN_ENABLED=false\n' >> "$release" ;;
-  keep)
-    if [[ -f .release.env ]]; then
-      grep -Ex 'ADMIN_ENABLED=(true|false)' .release.env >> "$release" || [[ $? == 1 ]]
-    fi
-    ;;
-esac
 
 compose "$release" pull app
 if [[ -f .release.env ]]; then
@@ -86,15 +76,16 @@ fi
 
 start_release() {
   compose "$release" up -d --wait --wait-timeout 120 || return
-  if grep -Fxq 'ADMIN_ENABLED=true' "$release"; then
-    if ! compose "$release" exec -T app curl --fail --fail-early --silent --show-error --max-time 10 \
-      --output /dev/null http://127.0.0.1:8080/admin \
-      --output /dev/null http://127.0.0.1:8080/api/admin/csrf; then
-      echo 'Admin access was enabled for this release, but the sign-in page or its API is unavailable.' >&2
-      return 1
-    fi
-    echo 'Verified the admin sign-in page and API.'
+  local statuses
+  if ! statuses="$(compose "$release" exec -T app curl \
+    --fail --fail-early --silent --show-error --max-time 10 --write-out '%{response_code}\n' \
+    --output /dev/null http://127.0.0.1:8080/admin \
+    --output /dev/null http://127.0.0.1:8080/api/admin/csrf)" ||
+    [[ "$statuses" != $'200\n200' ]]; then
+    echo 'The admin sign-in page or its API is unavailable.' >&2
+    return 1
   fi
+  echo 'Verified the admin sign-in page and API.'
 }
 
 if ! start_release; then

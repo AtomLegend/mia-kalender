@@ -8,7 +8,6 @@ services:
       DATABASE_URL: jdbc:postgresql://db:5432/mia
       DATABASE_USER: mia
       DATABASE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD in .env}
-      ADMIN_ENABLED: ${ADMIN_ENABLED:-true}
       PUBLIC_URL: ${PUBLIC_URL:-http://localhost:8080}
     depends_on:
       db:

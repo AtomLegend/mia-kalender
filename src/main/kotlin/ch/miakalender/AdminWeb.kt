@@ -5,7 +5,6 @@ import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.LoggerFactory
 import org.springframework.beans.factory.annotation.Value
-import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.autoconfigure.condition.ConditionalOnWebApplication
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
@@ -59,7 +58,6 @@ class AdminCookies(private val secure: Boolean) {
 @Configuration
 @ConditionalOnWebApplication
 class AdminSecurity(
-    @Value("\${mia.admin-enabled}") private val enabled: Boolean,
     @Value("\${mia.secure-cookie}") private val secure: Boolean
 ) {
     @Bean
@@ -73,14 +71,13 @@ class AdminSecurity(
         cookies: AdminCookies,
         links: InvitationLinks
     ): SecurityFilterChain {
-        if (enabled) {
-            val origin = links.origin()
-            require((secure && origin.scheme == "https") ||
+        val origin = links.origin()
+        require(
+            (secure && origin.scheme == "https") ||
                 (!secure && origin.scheme == "http" && origin.host in setOf("localhost", "127.0.0.1", "[::1]"))
-            ) { "Admin access requires HTTPS or a loopback development origin." }
-        }
+        ) { "Admin access requires HTTPS or a loopback development origin." }
 
-        http.securityMatcher("/api/admin", "/api/admin/**")
+        return http.securityMatcher("/api/admin", "/api/admin/**")
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .requestCache { it.disable() }
             .logout { it.disable() }
@@ -93,16 +90,11 @@ class AdminSecurity(
                 it.contentSecurityPolicy { policy -> policy.policyDirectives("default-src 'none'; frame-ancestors 'none'") }
             }
             .authorizeHttpRequests {
-                if (enabled) {
-                    it.requestMatchers(HttpMethod.GET, "/api/admin/csrf").permitAll()
-                    it.requestMatchers(HttpMethod.POST, "/api/admin/login").permitAll()
-                    it.anyRequest().hasRole("ADMIN")
-                } else {
-                    it.anyRequest().denyAll()
-                }
+                it.requestMatchers(HttpMethod.GET, "/api/admin/csrf").permitAll()
+                it.requestMatchers(HttpMethod.POST, "/api/admin/login").permitAll()
+                it.anyRequest().hasRole("ADMIN")
             }
-        if (enabled) {
-            http.addFilterAfter(object : OncePerRequestFilter() {
+            .addFilterAfter(object : OncePerRequestFilter() {
                 override fun doFilterInternal(
                     request: HttpServletRequest, response: HttpServletResponse, chain: FilterChain
                 ) {
@@ -117,15 +109,13 @@ class AdminSecurity(
                     chain.doFilter(request, response)
                 }
             }, SecurityContextHolderFilter::class.java)
-        }
-        return http.build()
+            .build()
     }
 }
 
 @RestController
 @RequestMapping("/api/admin")
 @ConditionalOnWebApplication
-@ConditionalOnProperty(name = ["mia.admin-enabled"], havingValue = "true")
 class AdminController(
     private val admins: AdminAccounts,
     private val members: AdminMembers,
@@ -204,7 +194,6 @@ class AdminController(
 
 @Controller
 @ConditionalOnWebApplication
-@ConditionalOnProperty(name = ["mia.admin-enabled"], havingValue = "true")
 class AdminPage {
     @GetMapping("/admin", "/admin/")
     fun page(): String = "forward:/index.html"

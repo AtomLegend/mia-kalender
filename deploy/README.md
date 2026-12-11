@@ -41,21 +41,21 @@ The workflow defaults to `kalender-deploy`. If `DEPLOY_USER` is already set in G
 
 Paste the private key into `DEPLOY_KEY` with its original line breaks and both key delimiters. If you use GitHub CLI and the key generated during setup, run `gh secret set DEPLOY_KEY --env production < ~/.ssh/mia-github-deploy`. Omit `--env production` when using repository-level secrets.
 
-Run **Deploy to family server** from `main` and enter the full SHA of a commit published by CI. The script pulls by digest, saves a database dump before updating an existing release, waits for health, and attempts to restart the previous image if the candidate fails. Check `https://your-domain/actuator/health` and sign in from a phone once DNS and TLS are ready.
+Select **Run workflow** in **Deploy to family server** on `main`. The workflow uses the commit selected by GitHub and resolves its CI-published image by digest. If CI has yet to publish it, wait for the publish job to succeed and start a new run. The script saves a database dump before updating an existing release and checks app health and the admin sign-in endpoints. If the candidate fails, it attempts to restart the previous image with its original Compose file.
 
-## Enable the admin page
+## Set up the administrator
 
 Before deploying the Spring Boot 4 release, tell family members that they will need to sign in again. Migration V3 clears existing browser sessions once. Family accounts, shifts, and unused invitations are retained.
 
-Deploy the new image with **Admin page access** set to `disable`. Verify that the HTTPS address in `PUBLIC_URL` works and that Caddy is the only public entry point to the app. Use the proxy block above so the login limiter receives the address that Caddy supplies. The app uses Tomcat's native forwarded-header handling in production.
+The admin sign-in page is available after deployment. Verify that the HTTPS address in `PUBLIC_URL` works and that Caddy is the only public entry point to the app. Use the proxy block above so the login limiter receives the address that Caddy supplies. The app uses Tomcat's native forwarded-header handling in production.
 
-Set the administrator's password in an interactive server terminal. The release script loads the production configuration and the current image digest. If the account already exists, this command replaces its credentials and revokes its admin sessions. It prompts for the password twice.
+On a fresh installation, set the administrator's password in an interactive server terminal. The release script loads the production configuration and the current image digest. If the account already exists, this command replaces its credentials and revokes its admin sessions. It prompts for the password twice.
 
 ```sh
 /opt/mia-kalender/deploy/release.sh admin set-password operator
 ```
 
-Run **Deploy to family server** again with the same commit and set **Admin page access** to `enable`. Open `/admin` on the HTTPS origin. Use `disable` to turn off the page or leave `keep` selected on routine deployments. Keep the password in your password manager.
+Open `/admin` on the HTTPS origin and sign in. Existing administrator credentials carry over between releases.
 
 ## Accounts and recovery
 
@@ -65,7 +65,7 @@ From the deployment directory, prefix the account commands in the repository REA
 docker compose -p mia-kalender --env-file .env --env-file .release.env run --rm app accounts invite oma-one
 ```
 
-Keep protected copies of the database dumps outside the deployment host. Backups contain family information and authentication records. To roll back the application when the schema is compatible, read the previous digest from `.previous-release.env` and pass it to `./release.sh`.
+Keep protected copies of the database dumps outside the deployment host. Backups contain family information and authentication records. To roll back to an image that provides the admin endpoints and is compatible with the current schema, read the previous digest from `.previous-release.env` and pass it to `./release.sh`. For older images that do not provide the admin endpoints with the current configuration, restore the matching release script and Compose file as part of the older release recovery.
 
 Once an every-two-weeks shift exists, an image from before migration V2 will display that shift as weekly. To return to a pre-V2 image, use the pre-upgrade backup and account for changes made since the backup.
 

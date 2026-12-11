@@ -28,7 +28,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import javax.sql.DataSource
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["mia.admin-enabled=true"])
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = ["mia.admin-enabled=false"])
 class ApplicationIntegrationTest {
     @Autowired lateinit var jdbc: JdbcClient
     @Autowired lateinit var accounts: Accounts
@@ -242,6 +242,7 @@ class ApplicationIntegrationTest {
         val range = "/api/schedule?from=2026-12-01&until=2026-12-21"
         val login = mapOf("username" to "operator", "password" to adminPassword)
 
+        assertEquals(200, admin.get("/api/admin/csrf").statusCode())
         assertEquals(401, browser().get("/api/admin/members").statusCode())
         assertEquals(403, admin.post("/api/admin/login", login, csrf = false).statusCode())
         assertEquals(200, family.post("/api/auth/invite", mapOf("token" to accounts.invite("parent").token)).statusCode())

@@ -1,16 +1,6 @@
 name: Deploy to family server
 on:
   workflow_dispatch:
-    inputs:
-      commit:
-        description: Full SHA of a commit published by CI
-        required: true
-        type: string
-      admin_access:
-        description: Admin page access
-        type: choice
-        default: keep
-        options: [keep, enable, disable]
 
 permissions:
   contents: read
@@ -29,11 +19,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Resolve the published image and deploy over SSH
         env:
-          RELEASE_COMMIT: ${{ inputs.commit }}
-          ADMIN_ACCESS: ${{ inputs.admin_access }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
           DEPLOY_USER: ${{ vars.DEPLOY_USER || 'kalender-deploy' }}
@@ -47,8 +36,7 @@ jobs:
             printf '::error::%s\n' "$1"
             invalid=1
           }
-          [[ "$RELEASE_COMMIT" =~ ^[a-f0-9]{40}$ ]] || configuration_error 'Enter the full SHA of a commit published by CI.'
-          [[ "$ADMIN_ACCESS" =~ ^(keep|enable|disable)$ ]] || configuration_error 'Choose keep, enable, or disable for admin access.'
+          [[ "$GITHUB_SHA" =~ ^[a-f0-9]{40}$ ]] || configuration_error 'GitHub did not provide a valid commit SHA for this run.'
           [[ "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]] || configuration_error 'Set the DEPLOY_HOST Actions variable to the SSH hostname or IPv4 address.'
           [[ "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || configuration_error 'Set DEPLOY_USER to a valid SSH username or use the workflow default.'
           [[ -n "$DEPLOY_KEY" ]] || configuration_error 'Set the DEPLOY_KEY Actions secret to the deployment private SSH key.'
@@ -69,8 +57,14 @@ jobs:
 
           image="ghcr.io/${GITHUB_REPOSITORY,,}"
           printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          digest="$(docker buildx imagetools inspect "$image:$RELEASE_COMMIT" --format '{{json .Manifest}}' | jq -er .digest)"
-          [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+          if ! digest="$(docker buildx imagetools inspect "$image:$GITHUB_SHA" --format '{{json .Manifest}}' | jq -er .digest)"; then
+            configuration_error "Could not resolve the image for commit $GITHUB_SHA. Check GHCR access and wait for CI to publish this commit, then retry."
+            exit 1
+          fi
+          if [[ ! "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            configuration_error "GHCR returned an invalid image digest for commit $GITHUB_SHA."
+            exit 1
+          fi
           install_and_deploy=$(cat <<'REMOTE'
           set -euo pipefail
           umask 077
@@ -82,6 +76,7 @@ jobs:
           staging=$(mktemp -d .deployment-files.XXXXXXXX)
           cleanup() {
             rm -f -- "$staging/release.sh" "$staging/compose.yaml"
+            rm -f -- "$staging/previous-release.sh" "$staging/previous-compose.yaml"
             rmdir -- "$staging"
           }
           trap cleanup EXIT
@@ -92,14 +87,30 @@ jobs:
           chmod 0644 "$staging/compose.yaml"
           (
             flock -n 9
+            if [[ -f compose.yaml ]]; then cp -p -- compose.yaml "$staging/previous-compose.yaml"; fi
+            if [[ -f release.sh ]]; then cp -p -- release.sh "$staging/previous-release.sh"; fi
             mv -fT -- "$staging/compose.yaml" compose.yaml
             mv -fT -- "$staging/release.sh" release.sh
           ) 9>.deploy.lock
-          ./release.sh deploy "$@"
+          if PREVIOUS_COMPOSE_FILE="$staging/previous-compose.yaml" ./release.sh deploy "$@"; then
+            exit 0
+          else
+            status=$?
+            (
+              flock -n 9
+              if [[ -f "$staging/previous-compose.yaml" ]]; then
+                mv -fT -- "$staging/previous-compose.yaml" compose.yaml
+              fi
+              if [[ -f "$staging/previous-release.sh" ]]; then
+                mv -fT -- "$staging/previous-release.sh" release.sh
+              fi
+            ) 9>.deploy.lock
+            exit "$status"
+          fi
           REMOTE
           )
 
           tar -C deploy -cf - release.sh compose.yaml | \
             ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$RUNNER_TEMP/mia_known_hosts" -i "$RUNNER_TEMP/mia_deploy_key" \
-            "$DEPLOY_USER@$DEPLOY_HOST" "bash -c '$install_and_deploy' -- '$image@$digest' '$ADMIN_ACCESS'"
+            "$DEPLOY_USER@$DEPLOY_HOST" "bash -c '$install_and_deploy' -- '$image@$digest'"
