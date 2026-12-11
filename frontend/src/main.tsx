@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AdminApp } from './admin'
+import { InvitationScanner } from './invitation-scanner'
 import * as api from './api'
 import type {
   Member,
@@ -184,12 +185,32 @@ function App() {
                     Zum Kalender
                   </button>
                 )}
+                {!account && (
+                  <button
+                    className="quiet"
+                    disabled={busy}
+                    onClick={() => {
+                      setError('')
+                      setInvitation(null)
+                    }}
+                  >
+                    Andere Einladung verwenden
+                  </button>
+                )}
               </>
             ) : (
-              <p>
-                Zum Anmelden öffne deinen persönlichen Einladungslink oder
-                scanne deinen QR-Code.
-              </p>
+              <>
+                <p>
+                  Zum Anmelden öffne deinen persönlichen Einladungslink oder
+                  scanne deinen QR-Code.
+                </p>
+                <InvitationScanner
+                  onInvitation={(token) => {
+                    setError('')
+                    setInvitation(token)
+                  }}
+                />
+              </>
             )}
           </div>
         </main>

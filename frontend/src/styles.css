@@ -296,6 +296,14 @@ p {
 .signin-card .primary {
   margin-top: 1.35rem;
 }
+.qr-preview {
+  width: 100%;
+  max-height: 22rem;
+  margin-top: 1rem;
+  border-radius: 0.6rem;
+  object-fit: contain;
+  background: #151a18;
+}
 .global-error,
 .form-error,
 .danger-text {
