@@ -27,6 +27,14 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-flyway")
     implementation("org.flywaydb:flyway-database-postgresql")
     implementation("com.google.zxing:javase:3.5.3")
+    implementation("nl.martijndwars:web-push:5.1.2") {
+        exclude(group = "org.asynchttpclient")
+        exclude(group = "org.apache.httpcomponents")
+        exclude(group = "com.beust")
+        exclude(group = "org.bouncycastle")
+    }
+    implementation("org.bouncycastle:bcprov-jdk18on:1.87")
+    implementation("org.bitbucket.b_c:jose4j:0.9.7")
     runtimeOnly("org.postgresql:postgresql")
 
     testImplementation("org.springframework.boot:spring-boot-starter-test")

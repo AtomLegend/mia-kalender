@@ -23,6 +23,9 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.time.Instant
+import java.time.Duration
+import java.time.LocalTime
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -34,6 +37,8 @@ class ApplicationIntegrationTest {
     @Autowired lateinit var accounts: Accounts
     @Autowired lateinit var admins: AdminAccounts
     @Autowired lateinit var schedule: Schedule
+    @Autowired lateinit var push: PushTransport
+    @Autowired lateinit var reminderDelivery: ReminderDelivery
     @Autowired lateinit var mapper: ObjectMapper
     @Autowired lateinit var dataSource: DataSource
     @LocalServerPort var port: Int = 0
@@ -151,6 +156,118 @@ class ApplicationIntegrationTest {
         val shifts = schedule.view(start, until).occurrences
         assertEquals(listOf("oma", "other-oma", "other-oma"), shifts.map { it.details.caregiverIds.single() })
         assertEquals(replacement.details, shifts[1].details)
+    }
+
+    @Test
+    fun `same account QR renewal rotates one session and leaves wrong account codes unused`() {
+        val boundary = Instant.parse("2027-03-01T12:00:00Z")
+        val boundaryExpiry = boundary.plus(Duration.ofDays(21))
+        assertFalse(renewalWarning(boundaryExpiry, boundary.minusMillis(1)))
+        assertTrue(renewalWarning(boundaryExpiry, boundary))
+        val first = browser()
+        val second = browser()
+        val initial = first.post("/api/auth/invite", mapOf("token" to accounts.invite("oma").token))
+        assertEquals(200, initial.statusCode())
+        val cookie = initial.headers().firstValue("Set-Cookie").orElseThrow().substringBefore(';')
+        val oldSession = first.get("/api/auth/session").json()
+        assertFalse(oldSession["renewalWarning"].booleanValue())
+
+        val agedLogin = Instant.now().minus(Duration.ofDays(70)).toEpochMilli()
+        val serialized = java.io.ByteArrayOutputStream().also { buffer ->
+            java.io.ObjectOutputStream(buffer).use { it.writeObject(agedLogin) }
+        }.toByteArray()
+        jdbc.sql("""
+            UPDATE spring_session_attributes SET attribute_bytes = :bytes
+            WHERE attribute_name = 'mia.login-time' AND session_primary_id IN (
+                SELECT primary_id FROM spring_session WHERE principal_name = 'oma'
+            )
+        """).param("bytes", serialized).update()
+        assertTrue(first.get("/api/auth/session").json()["renewalWarning"].booleanValue())
+        assertEquals(200, second.post("/api/auth/invite", mapOf("token" to accounts.invite("oma").token)).statusCode())
+        val secondExpiry = second.get("/api/auth/session").json()["expiresAt"].stringValue()
+        val wrong = mapOf("token" to accounts.invite("opa").token)
+        assertEquals(401, first.post("/api/auth/renew", wrong).statusCode())
+        assertEquals(200, browser().post("/api/auth/invite", wrong).statusCode())
+        val fresh = mapOf("token" to accounts.invite("oma").token)
+        assertEquals(403, first.post("/api/auth/renew", fresh, csrf = false).statusCode())
+        assertEquals(401, browser().post("/api/auth/renew", fresh).statusCode())
+        val renewed = first.post("/api/auth/renew", fresh)
+        assertEquals(200, renewed.statusCode())
+        assertFalse(renewed.json()["renewalWarning"].booleanValue())
+        val expiry = Instant.parse(renewed.json()["expiresAt"].stringValue())
+        assertTrue(Duration.between(Instant.now(), expiry).toHours() >= 2159)
+        assertNotEquals(cookie, renewed.headers().firstValue("Set-Cookie").orElseThrow().substringBefore(';'))
+        val oldCookieRequest = HttpRequest.newBuilder(uri("/api/auth/session")).header("Cookie", cookie).GET().build()
+        assertEquals(401, HttpClient.newHttpClient().send(oldCookieRequest, HttpResponse.BodyHandlers.discarding()).statusCode())
+        assertEquals(secondExpiry, second.get("/api/auth/session").json()["expiresAt"].stringValue())
+        assertEquals(401, first.post("/api/auth/renew", fresh).statusCode())
+    }
+
+    @Test
+    fun `push preferences and subscriptions are scoped and due deliveries retry and track changes`() {
+        val oma = browser()
+        val opa = browser()
+        assertEquals(401, browser().get("/api/reminders").statusCode())
+        assertEquals(200, oma.post("/api/auth/invite", mapOf("token" to accounts.invite("oma").token)).statusCode())
+        assertEquals(200, opa.post("/api/auth/invite", mapOf("token" to accounts.invite("opa").token)).statusCode())
+        val publicKey = oma.get("/api/reminders").json()["publicKey"].stringValue()
+        assertEquals(87, publicKey.length)
+        val auth = "A".repeat(22)
+        val endpoint = "https://fcm.googleapis.com/fcm/send/fixture"
+        val device = mapOf("endpoint" to endpoint, "keys" to mapOf("p256dh" to publicKey, "auth" to auth))
+        val setting = mapOf("enabled" to true, "daysBefore" to 1, "time" to "18:00")
+        assertEquals(400, oma.post("/api/reminders/settings", setting + ("daysBefore" to 8)).statusCode())
+        assertEquals(403, oma.post("/api/reminders/settings", setting, csrf = false).statusCode())
+        assertEquals(204, oma.post("/api/reminders/settings", setting).statusCode())
+        assertEquals(18, LocalTime.parse(oma.get("/api/reminders").json()["time"].stringValue()).hour)
+        assertEquals(400, oma.post("/api/reminders/devices", device + ("endpoint" to "https://unrelated.invalid/push")).statusCode())
+        assertEquals(204, oma.post("/api/reminders/devices", device).statusCode())
+        assertEquals(409, opa.post("/api/reminders/devices", device).statusCode())
+        val prepared = push.requestFor(PushDevice(endpoint, "oma", publicKey, auth), "test", "fixture", 120)!!
+        assertEquals("fcm.googleapis.com", prepared.uri().host)
+        assertEquals("aes128gcm", prepared.headers().firstValue("Content-Encoding").orElseThrow())
+        assertEquals(204, opa.post("/api/reminders/devices/remove", mapOf("endpoint" to endpoint)).statusCode())
+
+        val start = "2027-03-28T09:00"
+        val shift = ShiftInput(details(start, "2027-03-28T11:00", "oma"), weekly = true, intervalWeeks = 2)
+        schedule.change(ShiftChange(0, shift))
+        val due = Instant.parse("2027-03-27T17:00:00Z")
+        val calls = mutableListOf<String>()
+        var response = 503
+        fun tick(at: Instant) = reminderDelivery.deliverDue(at) { target, kind, _, _ ->
+            assertEquals("oma", target.memberId)
+            calls += kind
+            response
+        }
+        tick(due.minusSeconds(1))
+        assertTrue(calls.isEmpty())
+        tick(due)
+        tick(due.plusSeconds(60))
+        assertEquals(listOf("reminder"), calls)
+        response = 201
+        tick(due.plusSeconds(181))
+        tick(due.plusSeconds(240))
+        assertEquals(listOf("reminder", "reminder"), calls)
+
+        val occurrence = schedule.view(date("2027-03-28"), date("2027-03-29")).occurrences.single()
+        schedule.change(ShiftChange(1, shiftId = occurrence.shiftId, slot = occurrence.slot))
+        tick(due.plusSeconds(300))
+        tick(due.plusSeconds(360))
+        assertEquals(listOf("reminder", "reminder", "change"), calls)
+
+        val standalone = ShiftInput(details("2027-03-28T12:00", "2027-03-28T14:00", "oma"))
+        schedule.change(ShiftChange(2, standalone))
+        tick(due.plusSeconds(420))
+        val original = schedule.view(date("2027-03-28"), date("2027-03-29")).occurrences.single()
+        val farAway = ShiftInput(details("2027-05-28T12:00", "2027-05-28T14:00", "oma"))
+        schedule.change(ShiftChange(3, farAway, original.shiftId, original.slot))
+        response = 400
+        tick(due.plusSeconds(480))
+        tick(due.plusSeconds(780))
+        assertEquals(listOf("reminder", "reminder", "change", "reminder", "change"), calls)
+
+        accounts.revoke("oma")
+        assertEquals(0L, jdbc.sql("SELECT count(*) FROM push_device").query(Long::class.javaObjectType).single())
     }
 
     @Test

@@ -64,6 +64,15 @@ class OverlapConfirmation(val overlaps: List<Overlap>) : RuntimeException()
 internal data class ScheduleState(
     val shifts: Map<UUID, Shift>, val exceptions: Map<OccurrenceKey, ShiftDetails?>
 ) {
+    fun occurrence(shiftId: UUID, originalSlot: LocalDate?): Occurrence? {
+        val shift = shifts[shiftId] ?: return null
+        val slot = originalSlot ?: shift.firstDate
+        if (!shift.hasSlot(slot)) return null
+        val key = OccurrenceKey(shiftId, slot)
+        val details = if (key in exceptions) exceptions[key] ?: return null else shift.detailsAt(slot)
+        return Occurrence(shiftId, slot, details, shift.weekly, shift.lastDate, shift.intervalWeeks)
+    }
+
     fun between(from: LocalDate, until: LocalDate): List<Occurrence> {
         val startsAt = from.atStartOfDay(familyZone).toInstant()
         val endsAt = until.atStartOfDay(familyZone).toInstant()
@@ -99,6 +108,12 @@ internal data class ScheduleState(
 
 @Service
 class Schedule(private val jdbc: JdbcClient, private val accounts: Accounts) {
+    @Transactional
+    internal fun reminderSnapshot(): ScheduleState {
+        revision("FOR SHARE")
+        return read()
+    }
+
     @Transactional
     fun view(from: LocalDate, until: LocalDate): ScheduleView {
         validateDate(from)

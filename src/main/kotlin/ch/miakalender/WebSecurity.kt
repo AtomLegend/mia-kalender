@@ -27,6 +27,8 @@ import org.springframework.web.bind.annotation.RestController
 import org.springframework.web.filter.OncePerRequestFilter
 import org.springframework.web.server.ResponseStatusException
 import java.time.Clock
+import java.time.Instant
+import java.time.Duration
 
 @Configuration
 @ConditionalOnWebApplication
@@ -58,7 +60,8 @@ class WebSecurity {
         .securityContext { it.securityContextRepository(contexts) }
         .csrf { it.csrfTokenRepository(csrfTokens) }
         .authorizeHttpRequests {
-            it.requestMatchers("/", "/index.html", "/admin", "/admin/", "/assets/**", "/actuator/health", "/error").permitAll()
+            it.requestMatchers("/", "/index.html", "/admin", "/admin/", "/assets/**", "/actuator/health", "/error",
+                "/reminders-sw.js", "/manifest.webmanifest", "/calendar-icon.png", "/calendar-icon-192.png").permitAll()
             it.requestMatchers("/api/auth/csrf", "/api/auth/invite").permitAll()
             it.anyRequest().authenticated()
         }
@@ -101,14 +104,23 @@ class AuthController(
     private val csrfTokens: HttpSessionCsrfTokenRepository
 ) {
     data class InvitationRequest(val token: String)
-    data class SignedIn(val member: FamilyMember, val caregivers: List<FamilyMember>)
+    data class SignedIn(
+        val member: FamilyMember, val caregivers: List<FamilyMember>, val expiresAt: Instant, val renewalWarning: Boolean
+    )
 
     @GetMapping("/csrf")
     fun csrf(token: CsrfToken) = mapOf("header" to token.headerName, "token" to token.token)
 
     @GetMapping("/session")
-    fun session(@AuthenticationPrincipal principal: FamilyPrincipal) =
-        SignedIn(accounts.member(principal.id) ?: throw ResponseStatusException(HttpStatus.UNAUTHORIZED), accounts.caregivers())
+    fun session(@AuthenticationPrincipal principal: FamilyPrincipal, request: HttpServletRequest): SignedIn {
+        val loginTime = request.getSession(false)?.getAttribute("mia.login-time") as? Long
+            ?: throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
+        val expiry = Instant.ofEpochMilli(loginTime).plus(sessionLifetime)
+        return SignedIn(
+            accounts.member(principal.id) ?: throw ResponseStatusException(HttpStatus.UNAUTHORIZED),
+            accounts.caregivers(), expiry, renewalWarning(expiry, clock.instant())
+        )
+    }
 
     @PostMapping("/invite")
     fun invite(
@@ -118,7 +130,25 @@ class AuthController(
         response: HttpServletResponse
     ): SignedIn {
         if (current != null) throw ResponseStatusException(HttpStatus.CONFLICT, "Sign out first.")
-        val principal = accounts.redeem(invitation.token)
+        return redeem(invitation, null, request, response)
+    }
+
+    @PostMapping("/renew")
+    fun renew(
+        @RequestBody invitation: InvitationRequest,
+        @AuthenticationPrincipal current: FamilyPrincipal?,
+        request: HttpServletRequest,
+        response: HttpServletResponse
+    ): SignedIn {
+        if (current == null) throw ResponseStatusException(HttpStatus.UNAUTHORIZED)
+        return redeem(invitation, current, request, response)
+    }
+
+    private fun redeem(
+        invitation: InvitationRequest, current: FamilyPrincipal?,
+        request: HttpServletRequest, response: HttpServletResponse
+    ): SignedIn {
+        val principal = accounts.redeem(invitation.token, current)
             ?: throw ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid or expired invitation.")
         request.getSession(true)
         request.changeSessionId()
@@ -129,6 +159,9 @@ class AuthController(
         context.authentication = UsernamePasswordAuthenticationToken.authenticated(principal, null, emptyList())
         SecurityContextHolder.setContext(context)
         contexts.saveContext(context, request, response)
-        return session(principal)
+        return session(principal, request)
     }
 }
+
+internal fun renewalWarning(expiry: Instant, now: Instant): Boolean =
+    now >= expiry.minus(Duration.ofDays(21))

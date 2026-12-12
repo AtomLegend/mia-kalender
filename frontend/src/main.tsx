@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { createRoot } from 'react-dom/client'
 import { AdminApp } from './admin'
 import { InvitationScanner } from './invitation-scanner'
+import { ReminderPreferences, removeReminderDevice } from './reminder-preferences'
 import * as api from './api'
 import type {
   Member,
@@ -55,9 +56,21 @@ function Brand() {
 function App() {
   const [account, setAccount] = useState<Session | null | undefined>()
   const [invitation, setInvitation] = useState(readInvitation)
+  const [renewal, setRenewal] = useState<string | null>(null)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [now, setNow] = useState(Date.now)
+
+  useEffect(() => {
+    const refresh = () => setNow(Date.now())
+    const timer = window.setInterval(refresh, 60_000)
+    window.addEventListener('focus', refresh)
+    return () => {
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refresh)
+    }
+  }, [])
 
   useEffect(() => {
     const receiveInvitation = () => {
@@ -111,10 +124,30 @@ function App() {
     setBusy(true)
     setError('')
     try {
+      if (account?.member.caregiver) await removeReminderDevice().catch(() => undefined)
       await api.signOut()
       setAccount(null)
+      setRenewal(null)
     } catch {
       setError('Abmelden war gerade nicht möglich. Bitte versuche es erneut.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function confirmRenewal() {
+    if (!renewal) return
+    setBusy(true)
+    setError('')
+    try {
+      setAccount(await api.renewSession(renewal))
+      setRenewal(null)
+    } catch (reason) {
+      setError(
+        reason instanceof api.ApiError && reason.status === 401
+          ? 'Die Einladung ist nicht gültig oder gehört zu einem anderen Konto.'
+          : 'Die Anmeldung konnte nicht erneuert werden. Bitte versuche es erneut.',
+      )
     } finally {
       setBusy(false)
     }
@@ -141,7 +174,39 @@ function App() {
         </p>
       )}
       {account && !invitation ? (
-        <Calendar account={account} expired={() => setAccount(null)} />
+        <>
+          {(account.renewalWarning || now >= Date.parse(account.expiresAt) - 21 * 86_400_000) && (
+            <section className="shell notice" aria-labelledby="renewal-heading">
+              <h2 id="renewal-heading">Deine Anmeldung läuft bald ab</h2>
+              <p>
+                Gültig bis {new Intl.DateTimeFormat('de-CH', {
+                  dateStyle: 'long', timeStyle: 'short', timeZone: 'Europe/Zurich',
+                }).format(new Date(account.expiresAt))}. Bitte frage nach einem neuen Einladungs-QR-Code.
+              </p>
+              {renewal ? (
+                <>
+                  <button className="primary" disabled={busy} onClick={confirmRenewal}>
+                    Anmeldung erneuern
+                  </button>
+                  <button className="quiet" disabled={busy} onClick={() => {
+                    setError('')
+                    setRenewal(null)
+                  }}>Abbrechen</button>
+                </>
+              ) : (
+                <InvitationScanner onInvitation={(token) => {
+                  setError('')
+                  setRenewal(token)
+                }} />
+              )}
+            </section>
+          )}
+          {account.member.caregiver && <ReminderPreferences key={account.member.id} />}
+          <Calendar account={account} expired={() => {
+            setRenewal(null)
+            setAccount(null)
+          }} />
+        </>
       ) : (
         <main className="shell sign-in">
           <div className="signin-card">

@@ -67,12 +67,14 @@ class Accounts(private val jdbc: JdbcClient, private val clock: Clock) {
     }
 
     @Transactional
-    fun redeem(token: String): FamilyPrincipal? {
+    fun redeem(token: String, current: FamilyPrincipal? = null): FamilyPrincipal? {
         if (!token.matches(Regex("[A-Za-z0-9_-]{43}"))) return null
         val tokenHash = hash(token)
         val id = jdbc.sql("SELECT member_id FROM invitation WHERE token_hash = :hash")
             .param("hash", tokenHash).query(String::class.java).optional().orElse(null) ?: return null
+        if (current != null && current.id != id) return null
         val version = lockAccount(id) ?: return null
+        if (current != null && current.version != version) return null
         val now = OffsetDateTime.now(clock.withZone(ZoneOffset.UTC))
         val redeemed = jdbc.sql(
             """UPDATE invitation SET used_at = :now
@@ -88,6 +90,7 @@ class Accounts(private val jdbc: JdbcClient, private val clock: Clock) {
             .param("id", id).update()
         jdbc.sql("DELETE FROM invitation WHERE member_id = :id").param("id", id).update()
         jdbc.sql("DELETE FROM spring_session WHERE principal_name = :id").param("id", id).update()
+        jdbc.sql("DELETE FROM push_device WHERE member_id = :id").param("id", id).update()
     }
 
     private fun lockAccount(id: String): Long? = jdbc.sql(

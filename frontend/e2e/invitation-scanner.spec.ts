@@ -61,6 +61,7 @@ test('scanner rejects another origin and redeems a real QR only after confirmati
   await page.getByRole('button', { name: 'Neues Konto' }).click()
   await page.getByLabel('Anzeigename').fill('Scanner Betreuung')
   await page.getByLabel('Konto-ID').fill('scanner-e2e-carer')
+  await page.getByLabel('Kann für Betreuung eingeteilt werden').check()
   await page.getByRole('button', { name: 'Konto erstellen und einladen' }).click()
   const dialog = page.getByRole('dialog')
   const originalFrame = await qrFrame(dialog)
@@ -130,6 +131,7 @@ test('scanner rejects another origin and redeems a real QR only after confirmati
     await expect(family.locator('body')).toHaveAttribute('data-camera-state', 'ended')
     await accept.click()
     await expect(family.getByRole('heading', { name: 'Betreuung', exact: true })).toBeVisible()
+
     expect(requests).toEqual(['/api/auth/invite'])
 
     await family.getByRole('button', { name: 'Abmelden' }).click()
@@ -147,6 +149,39 @@ test('scanner rejects another origin and redeems a real QR only after confirmati
     await family.getByRole('button', { name: 'QR-Code scannen' }).click()
     await accept.click()
     await expect(family.getByRole('heading', { name: 'Betreuung', exact: true })).toBeVisible()
+
+    const reminders = family.getByRole('region', { name: 'Betreuungserinnerungen' })
+    await reminders.getByRole('button', { name: 'Betreuungserinnerungen' }).click()
+    await reminders.getByLabel('Erinnerungen für meine Termine').check()
+    await reminders.getByLabel('Tage vor dem Termin').selectOption('2')
+    await reminders.getByLabel('Uhrzeit (Schweiz)').fill('09:30')
+    await reminders.getByRole('button', { name: 'Speichern' }).click()
+    await expect(reminders.getByRole('status')).toHaveText('Erinnerungseinstellungen gespeichert.')
+
+    // Exercise the UI with the server's warning flag. The backend test ages an actual session.
+    await family.route('**/api/auth/session', async (route) => {
+      const response = await route.fetch()
+      await route.fulfill({ response, json: { ...(await response.json()), renewalWarning: true } })
+    }, { times: 1 })
+    await family.reload()
+    const expiry = family.getByRole('region', { name: 'Deine Anmeldung läuft bald ab' })
+    await expect(expiry).toBeVisible()
+    await reminders.getByRole('button', { name: 'Betreuungserinnerungen' }).click()
+    await expect(reminders.getByLabel('Tage vor dem Termin')).toHaveValue('2')
+    await expect(reminders.getByLabel('Uhrzeit (Schweiz)')).toHaveValue('09:30')
+
+    await dialog.getByRole('button', { name: 'Schliessen' }).click()
+    await member.getByRole('button', { name: 'Neue Einladung' }).click()
+    await family.evaluate((frame) => {
+      document.dispatchEvent(new CustomEvent('test-camera-frame', { detail: frame }))
+    }, await qrFrame(dialog))
+    await expiry.getByRole('button', { name: 'QR-Code scannen' }).click()
+    const renew = expiry.getByRole('button', { name: 'Anmeldung erneuern' })
+    await expect(renew).toBeVisible()
+    expect(requests).not.toContain('/api/auth/renew')
+    await renew.click()
+    await expect(expiry).toHaveCount(0)
+    expect(requests.filter((path) => path === '/api/auth/renew')).toHaveLength(1)
   } finally {
     await context.close()
   }

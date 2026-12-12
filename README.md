@@ -40,6 +40,12 @@ docker compose run --rm app admin set-password operator
 
 The command prompts for the password. The admin page lists family permissions and active sessions, creates accounts, displays invitation QR codes and links, and revokes access. For production, follow the [admin setup in the deployment runbook](deploy/README.md#set-up-the-administrator).
 
+## Family reminders and sign-in renewal
+
+Caregivers can open **Betreuungserinnerungen**, choose how many days before each shift to be reminded, and set a time in Switzerland. To receive reminders, enable them in the settings and select **Benachrichtigungen aktivieren** on each device. On iPhone and iPad, add Mia Kalender to the Home Screen and open it from there first. Use **Testbenachrichtigung** to check delivery.
+
+In the final 21 days of a family session, the calendar shows an expiry warning. Generate a fresh code with **Neue Einladung** for that account in `/admin`. The family member can scan it from the warning and confirm to start a new 90-day sign-in on that device. After expiry, the same code can be scanned from the signed-out page.
+
 ## Local database access
 
 From the repository root, open PostgreSQL while the Compose stack is running.

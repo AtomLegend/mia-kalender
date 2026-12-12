@@ -8,6 +8,8 @@ export interface Member {
 export interface Session {
   member: Member
   caregivers: Member[]
+  expiresAt: string
+  renewalWarning: boolean
 }
 export interface Occurrence {
   shiftId: string
@@ -79,6 +81,25 @@ export const session = () => json<Session>('/api/auth/session')
 export const signIn = (token: string) =>
   post<Session>('/api/auth/invite', { token })
 export const signOut = () => post<void>('/api/auth/logout')
+export const renewSession = (token: string) =>
+  post<Session>('/api/auth/renew', { token })
+
+export interface ReminderSettings {
+  enabled: boolean
+  daysBefore: number
+  time: string
+  publicKey: string
+}
+
+export const reminders = {
+  settings: () => json<ReminderSettings>('/api/reminders'),
+  save: (settings: Omit<ReminderSettings, 'publicKey'>) =>
+    post<void>('/api/reminders/settings', settings),
+  subscribe: (device: PushSubscriptionJSON) =>
+    post<void>('/api/reminders/devices', device),
+  remove: (endpoint: string) => post<void>('/api/reminders/devices/remove', { endpoint }),
+  test: (endpoint: string) => post<void>('/api/reminders/test', { endpoint }),
+}
 export const schedule = (from: string, until: string, signal: AbortSignal) =>
   json<Schedule>('/api/schedule?' + new URLSearchParams({ from, until }), {
     signal,

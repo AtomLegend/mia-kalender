@@ -59,6 +59,8 @@ Open `/admin` on the HTTPS origin and sign in. Existing administrator credential
 
 ## Accounts and recovery
 
+Family shift reminders use Web Push over the existing HTTPS origin. The app generates its persistent signing key in PostgreSQL on first use, so deployment needs no push key configured in GitHub or on the server. The application needs outbound HTTPS to the Apple and Google push providers. Keep database dumps private because they include the push signing key and device subscriptions.
+
 From the deployment directory, prefix the account commands in the repository README with the two production configuration files:
 
 ```sh
