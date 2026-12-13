@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { AdminApp } from './admin'
 import { InvitationScanner } from './invitation-scanner'
 import { ReminderPreferences, removeReminderDevice } from './reminder-preferences'
+import { VacationDialog } from './vacation-dialog'
 import * as api from './api'
 import type {
   Member,
@@ -12,6 +13,7 @@ import type {
   Session,
   ShiftChange,
   ShiftInput,
+  Vacation,
 } from './api'
 import {
   asDate,
@@ -298,6 +300,7 @@ function Calendar({
   const [data, setData] = useState<Schedule>()
   const [problem, setProblem] = useState('')
   const [editor, setEditor] = useState<EditorState>()
+  const [vacationEditor, setVacationEditor] = useState<{ day: string; vacation?: Vacation }>()
   const [version, setVersion] = useState(0)
   const [message, setMessage] = useState('')
   const days =
@@ -334,14 +337,18 @@ function Calendar({
     setDay(mode === 'agenda' ? moveDay(day, by * 28) : moveMonth(day, by))
   }
 
-  function cards(date: string, slots: Occurrence[]) {
+  function vacationsOn(date: string) {
+    return (data?.vacations ?? []).filter((vacation) => vacation.fromDate <= date && vacation.toDate >= date)
+  }
+
+  function cards(date: string, slots: Occurrence[], vacations: Vacation[]) {
     return (
       <section className="day-group" key={date}>
         <h2>
           {labelDate.format(asDate(date))}
           {date === today() && <span className="today-label">Heute</span>}
         </h2>
-        {slots.length === 0 ? (
+        {slots.length === 0 && vacations.length === 0 ? (
           <p className="empty-day">Keine Betreuung eingetragen.</p>
         ) : (
           slots.map((shift) => (
@@ -379,6 +386,19 @@ function Calendar({
             </button>
           ))
         )}
+        {vacations.map((vacation) => (
+          <button
+            className="shift-card vacation-card"
+            key={vacation.id}
+            onClick={() => setVacationEditor({ day: date, vacation })}
+          >
+            <span className="vacation-label">Ferien</span>
+            <span className="shift-content">
+              <strong>{vacation.title}</strong>
+              <span>{names([vacation.caregiverId], account.caregivers)}</span>
+            </span>
+          </button>
+        ))}
       </section>
     )
   }
@@ -389,8 +409,9 @@ function Calendar({
       shifts: ready
         ? ready.occurrences.filter((shift) => covers(shift.details, date))
         : [],
+      vacations: ready ? vacationsOn(date) : [],
     }))
-    .filter((group) => group.shifts.length > 0)
+    .filter((group) => group.shifts.length > 0 || group.vacations.length > 0)
 
   return (
     <main className="shell calendar">
@@ -399,13 +420,16 @@ function Calendar({
           <h1>Betreuung</h1>
           <p>Euer gemeinsamer Familienkalender</p>
         </div>
-        <button
-          className="primary"
-          onClick={() => setEditor({ day })}
-          disabled={!ready}
-        >
-          + Betreuung eintragen
-        </button>
+        <div className="calendar-actions">
+          <button className="primary" onClick={() => setEditor({ day })} disabled={!ready}>
+            + Betreuung eintragen
+          </button>
+          {account.member.caregiver && (
+            <button className="quiet vacation-label" onClick={() => setVacationEditor({ day })} disabled={!ready}>
+              + Ferien eintragen
+            </button>
+          )}
+        </div>
       </div>
       <div className="toolbar">
         <div className="segmented" role="group" aria-label="Ansicht">
@@ -477,21 +501,25 @@ function Calendar({
               const count = ready.occurrences.filter((shift) =>
                 covers(shift.details, date),
               ).length
+              const vacationCount = vacationsOn(date).length
               return (
                 <button
                   key={date}
-                  className={
-                    date.slice(0, 7) === day.slice(0, 7) ? '' : 'other-month'
-                  }
+                  className={[
+                    date.slice(0, 7) === day.slice(0, 7) ? '' : 'other-month',
+                    vacationCount ? 'vacation-day' : '',
+                  ].join(' ')}
                   aria-pressed={date === day}
                   onClick={() => setDay(date)}
                   aria-label={
                     labelDate.format(asDate(date)) +
-                    (count ? ', Einträge: ' + count : '')
+                    (count ? ', Einträge: ' + count : '') +
+                    (vacationCount ? ', Ferien: ' + vacationCount : '')
                   }
                 >
                   {Number(date.slice(8, 10))}
-                  {count > 0 && <span className="dot" />}
+                  {vacationCount > 0 && <span className="month-vacation-label">Ferien</span>}
+                  {count > 0 && <span className="dot" aria-hidden="true" />}
                 </button>
               )
             })}
@@ -499,10 +527,11 @@ function Calendar({
           {cards(
             day,
             ready.occurrences.filter((shift) => covers(shift.details, day)),
+            vacationsOn(day),
           )}
         </>
       ) : agenda.length ? (
-        agenda.map((group) => cards(group.date, group.shifts))
+        agenda.map((group) => cards(group.date, group.shifts, group.vacations))
       ) : (
         <div className="empty">
           <h2>Keine Betreuung geplant</h2>
@@ -527,6 +556,25 @@ function Calendar({
             )
             refresh()
           }}
+          expired={expired}
+        />
+      )}
+      {vacationEditor && data && (
+        <VacationDialog
+          day={vacationEditor.day}
+          vacation={vacationEditor.vacation}
+          caregiver={vacationEditor.vacation
+            ? names([vacationEditor.vacation.caregiverId], account.caregivers)
+            : account.member.displayName}
+          editable={account.member.caregiver && vacationEditor.vacation?.caregiverId === account.member.id}
+          revision={data.revision}
+          close={() => setVacationEditor(undefined)}
+          saved={(text) => {
+            setVacationEditor(undefined)
+            setMessage(text)
+            refresh()
+          }}
+          refresh={refresh}
           expired={expired}
         />
       )}

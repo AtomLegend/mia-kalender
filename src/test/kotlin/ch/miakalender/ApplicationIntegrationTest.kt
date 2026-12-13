@@ -377,6 +377,89 @@ class ApplicationIntegrationTest {
     }
 
     @Test
+    fun `caregivers can manage only their own vacations and family can read them`() {
+        val oma = browser()
+        val opa = browser()
+        val parent = browser()
+        for ((id, client) in listOf("oma" to oma, "opa" to opa, "parent" to parent)) {
+            assertEquals(200, client.post("/api/auth/invite", mapOf("token" to accounts.invite(id).token)).statusCode())
+        }
+        val endpoint = "/api/schedule/vacations"
+        val vacation = VacationInput("  Auszeit  ", date("2027-01-10"), date("2027-01-12"))
+        val change = VacationChange(revision = 0, vacation = vacation)
+        assertEquals(400, oma.post(endpoint, change.copy(vacation = vacation.copy(toDate = date("2027-01-09")))).statusCode())
+        assertEquals(403, oma.post(endpoint, change, csrf = false).statusCode())
+        assertEquals(403, parent.post(endpoint, change).statusCode())
+        assertEquals(200, oma.post(endpoint, change).statusCode())
+        val range = "/api/schedule?from=2027-01-12&until=2027-01-13"
+        val visible = parent.get(range).json()["vacations"][0]
+        assertEquals("Auszeit", visible["title"].stringValue())
+        assertEquals("oma", visible["caregiverId"].stringValue())
+        assertEquals("2027-01-12", visible["toDate"].stringValue())
+        assertEquals(0, parent.get("/api/schedule?from=2027-01-13&until=2027-01-14").json()["vacations"].size())
+
+        val id = UUID.fromString(visible["id"].stringValue())
+        val edit = VacationChange(1, vacation.copy(title = "Neue Auszeit"), id)
+        assertEquals(403, opa.post(endpoint, edit).statusCode())
+        assertEquals(403, opa.post(endpoint, VacationChange(1, id = id)).statusCode())
+        assertEquals(200, oma.post(endpoint, edit).statusCode())
+        assertEquals("Neue Auszeit", parent.get(range).json()["vacations"][0]["title"].stringValue())
+        assertEquals(200, oma.post(endpoint, VacationChange(2, id = id)).statusCode())
+        assertEquals(0, parent.get(range).json()["vacations"].size())
+    }
+
+    @Test
+    fun `vacation conflicts use effective occurrences and confirmation requires the checked revision`() {
+        val oma = browser()
+        assertEquals(200, oma.post("/api/auth/invite", mapOf("token" to accounts.invite("oma").token)).statusCode())
+        val endpoint = "/api/schedule/vacations"
+        // Ending exactly at midnight does not conflict with the following day.
+        schedule.change(ShiftChange(0, ShiftInput(details("2027-01-09T20:00", "2027-01-10T00:00", "oma"))))
+        schedule.change(ShiftChange(1, ShiftInput(details("2027-01-09T22:00", "2027-01-10T01:00", "oma")), confirmOverlap = true))
+        schedule.change(ShiftChange(2, ShiftInput(details("2026-12-27T09:00", "2026-12-27T11:00", "oma"),
+            weekly = true, intervalWeeks = 2)))
+        val series = schedule.view(date("2026-12-27"), date("2026-12-28")).occurrences.single()
+        schedule.change(ShiftChange(3, shiftId = series.shiftId, slot = date("2027-01-10")))
+        schedule.change(ShiftChange(4, ShiftInput(details("2027-01-10T14:00", "2027-01-10T16:00", "oma")),
+            series.shiftId, date("2027-01-24")))
+
+        val vacation = VacationInput("Ferien", date("2027-01-10"), date("2027-01-10"))
+        val draft = VacationChange(5, vacation)
+        val response = oma.post(endpoint, draft)
+        assertEquals(409, response.statusCode())
+        val warning = response.json()
+        assertEquals("vacation-overlap", warning["code"].stringValue())
+        assertEquals(listOf(time("2027-01-09T22:00"), time("2027-01-10T14:00")),
+            warning["conflicts"].values().map { time(it["startsAt"].stringValue()) })
+        assertTrue(schedule.view(date("2027-01-10"), date("2027-01-11")).vacations.isEmpty())
+
+        schedule.change(ShiftChange(5, ShiftInput(details("2027-01-10T17:00", "2027-01-10T18:00", "oma"))))
+        val confirmed = draft.copy(confirmation = warning["confirmation"].stringValue())
+        val stale = oma.post(endpoint, confirmed)
+        assertEquals(409, stale.statusCode())
+        assertEquals("vacation-calendar-changed", stale.json()["code"].stringValue())
+        val checkedAgain = oma.post(endpoint, confirmed.copy(revision = 6))
+        assertEquals(409, checkedAgain.statusCode())
+        assertEquals(3, checkedAgain.json()["conflicts"].size())
+        assertEquals(200, oma.post(endpoint, confirmed.copy(revision = 6,
+            confirmation = checkedAgain.json()["confirmation"].stringValue())).statusCode())
+        val wholeDay = schedule.view(date("2027-01-10"), date("2027-01-11"))
+        assertEquals(3, wholeDay.occurrences.size)
+        assertEquals(1, wholeDay.vacations.size)
+    }
+
+    @Test
+    fun `vacation check reaches past the calendar response range`() {
+        val oma = browser()
+        assertEquals(200, oma.post("/api/auth/invite", mapOf("token" to accounts.invite("oma").token)).statusCode())
+        schedule.change(ShiftChange(0, ShiftInput(details("2027-06-01T09:00", "2027-06-01T11:00", "oma"))))
+        val vacation = VacationInput("Ferien", date("2027-01-01"), date("2027-06-01"))
+        val response = oma.post("/api/schedule/vacations", VacationChange(1, vacation))
+        assertEquals(409, response.statusCode())
+        assertEquals(time("2027-06-01T09:00"), time(response.json()["conflicts"][0]["startsAt"].stringValue()))
+    }
+
+    @Test
     fun `admin creates QR invitations and replacement leaves existing sessions active until revoked`() {
         admins.setPassword("operator", adminPassword)
         val admin = browser()

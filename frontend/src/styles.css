@@ -278,6 +278,61 @@ p {
   border-radius: 50%;
   background: #2e7458;
 }
+.calendar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.vacation-label {
+  color: #842f38;
+  font-weight: 700;
+}
+.vacation-card,
+.month-grid button.vacation-day,
+.vacation-dialog {
+  background: #fff2f2;
+  border-color: #c6757c;
+}
+.vacation-card:hover,
+.month-grid button.vacation-day[aria-pressed='true'] {
+  background: #f8dbe0;
+  border-color: #ad515b;
+  color: #71303a;
+}
+.month-vacation-label {
+  color: #842f38;
+  font-size: 0.65rem;
+  line-height: 1.1;
+  font-weight: 700;
+  padding-bottom: 0.2rem;
+}
+.vacation-dialog .dialog-heading > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.vacation-form,
+.vacation-form fieldset,
+.vacation-dates {
+  display: grid;
+  gap: 0.85rem;
+}
+.vacation-form fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+  min-width: 0;
+}
+.vacation-dates {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.vacation-warning {
+  background: #fff;
+  border: 1px solid #c6757c;
+  color: #71303a;
+  border-radius: 0.65rem;
+  padding: 0.75rem;
+}
 .empty,
 .signin-card {
   background: white;

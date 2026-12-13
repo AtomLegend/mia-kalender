@@ -22,6 +22,27 @@ export interface Occurrence {
 export interface Schedule {
   revision: number
   occurrences: Occurrence[]
+  vacations: Vacation[]
+}
+export interface VacationInput {
+  title: string
+  fromDate: string
+  toDate: string
+}
+export interface Vacation extends VacationInput {
+  id: string
+  caregiverId: string
+}
+export interface VacationChange {
+  revision: number
+  id?: string
+  vacation?: VacationInput
+  confirmation?: string
+}
+export interface VacationOverlap {
+  confirmation: string
+  conflicts: { startsAt: string; endsAt: string }[]
+  hasMore: boolean
 }
 export interface ShiftInput {
   details: Details
@@ -47,6 +68,8 @@ export class ApiError extends Error {
   constructor(
     readonly status: number,
     readonly overlaps: Overlap[] = [],
+    readonly vacationOverlap?: VacationOverlap,
+    readonly currentRevision?: number,
   ) {
     super('Request failed (' + status + ')')
   }
@@ -59,6 +82,8 @@ async function json<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(
       response.status,
       problem?.code === 'overlap' ? problem.overlaps : [],
+      problem?.code === 'vacation-overlap' ? problem : undefined,
+      problem?.code === 'vacation-calendar-changed' ? problem.revision : undefined,
     )
   }
   return response.status === 204 ? (undefined as T) : response.json()
@@ -106,6 +131,8 @@ export const schedule = (from: string, until: string, signal: AbortSignal) =>
   })
 export const changeShift = (change: ShiftChange) =>
   post<{ revision: number }>('/api/schedule/changes', change)
+export const changeVacation = (change: VacationChange) =>
+  post<{ revision: number }>('/api/schedule/vacations', change)
 
 export interface AdminMember {
   id: string

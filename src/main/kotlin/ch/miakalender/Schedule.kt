@@ -48,7 +48,7 @@ data class Occurrence(
 ) {
     val key get() = OccurrenceKey(shiftId, slot)
 }
-data class ScheduleView(val revision: Long, val occurrences: List<Occurrence>)
+data class ScheduleView(val revision: Long, val occurrences: List<Occurrence>, val vacations: List<Vacation>)
 enum class Scope { OCCURRENCE, FUTURE }
 data class ShiftInput(
     val details: ShiftDetails, val weekly: Boolean = false, val lastDate: LocalDate? = null,
@@ -73,41 +73,56 @@ internal data class ScheduleState(
         return Occurrence(shiftId, slot, details, shift.weekly, shift.lastDate, shift.intervalWeeks)
     }
 
-    fun between(from: LocalDate, until: LocalDate): List<Occurrence> {
+    fun between(from: LocalDate, until: LocalDate): List<Occurrence> =
+        between(from, until, null, Int.MAX_VALUE)
+
+    fun conflicts(from: LocalDate, until: LocalDate, caregiverId: String, limit: Int): List<Occurrence> =
+        between(from, until, caregiverId, limit).take(limit)
+
+    private fun between(from: LocalDate, until: LocalDate, caregiverId: String?, perSeriesLimit: Int): List<Occurrence> {
         val startsAt = from.atStartOfDay(familyZone).toInstant()
         val endsAt = until.atStartOfDay(familyZone).toInstant()
+        fun matches(details: ShiftDetails): Boolean {
+            if (caregiverId != null && caregiverId !in details.caregiverIds) return false
+            val (start, end) = details.interval()
+            return start < endsAt && end > startsAt
+        }
+
         val result = mutableListOf<Occurrence>()
         for (shift in shifts.values) {
+            if (caregiverId != null && caregiverId !in shift.details.caregiverIds) continue
             if (!shift.weekly) {
-                result += Occurrence(shift.id, shift.firstDate, shift.details, false, null)
+                if (matches(shift.details)) result += Occurrence(shift.id, shift.firstDate, shift.details, false, null)
                 continue
             }
             val firstPossible = from.minusDays(8)
             val daysBeforeRange = ChronoUnit.DAYS.between(shift.firstDate, firstPossible).coerceAtLeast(0)
             val skippedIntervals = daysBeforeRange / shift.intervalDays
             var slot = shift.firstDate.plusDays(skippedIntervals * shift.intervalDays)
-            while (slot < until && shift.hasSlot(slot)) {
+            var matchesInSeries = 0
+            while (slot < until && shift.hasSlot(slot) && matchesInSeries < perSeriesLimit) {
                 if (OccurrenceKey(shift.id, slot) !in exceptions) {
-                    result += Occurrence(shift.id, slot, shift.detailsAt(slot), true, shift.lastDate, shift.intervalWeeks)
+                    val details = shift.detailsAt(slot)
+                    if (matches(details)) {
+                        result += Occurrence(shift.id, slot, details, true, shift.lastDate, shift.intervalWeeks)
+                        matchesInSeries++
+                    }
                 }
                 slot = slot.plusDays(shift.intervalDays)
             }
         }
         for ((key, details) in exceptions) {
             val shift = shifts[key.shiftId]
-            if (shift != null && details != null) {
+            if (shift != null && details != null && matches(details)) {
                 result += Occurrence(shift.id, key.slot, details, true, shift.lastDate, shift.intervalWeeks)
             }
         }
-        return result.filter {
-            val (start, end) = it.details.interval()
-            start < endsAt && end > startsAt
-        }.sortedWith(compareBy({ it.details.interval().first }, { it.shiftId }, { it.slot }))
+        return result.sortedWith(compareBy({ it.details.interval().first }, { it.shiftId }, { it.slot }))
     }
 }
 
 @Service
-class Schedule(private val jdbc: JdbcClient, private val accounts: Accounts) {
+class Schedule(private val jdbc: JdbcClient, private val accounts: Accounts, private val vacations: Vacations) {
     @Transactional
     internal fun reminderSnapshot(): ScheduleState {
         revision("FOR SHARE")
@@ -120,7 +135,18 @@ class Schedule(private val jdbc: JdbcClient, private val accounts: Accounts) {
         validateDate(until)
         if (ChronoUnit.DAYS.between(from, until) !in 1..93) bad("Choose a range of up to 93 days.")
         val revision = revision("FOR SHARE")
-        return ScheduleView(revision, read().between(from, until))
+        return ScheduleView(revision, read().between(from, until), vacations.between(from, until))
+    }
+
+    @Transactional
+    fun changeVacation(principal: FamilyPrincipal, change: VacationChange): Long {
+        val revision = revision("FOR UPDATE")
+        if (change.revision != revision) throw VacationRevisionChanged(revision)
+        vacations.change(principal, change) { from, until ->
+            read().conflicts(from, until, principal.id, VacationConflict.LIMIT + 1)
+        }
+        advanceRevision()
+        return revision + 1
     }
 
     @Transactional
@@ -202,8 +228,12 @@ class Schedule(private val jdbc: JdbcClient, private val accounts: Accounts) {
             if (overlaps.isNotEmpty()) throw OverlapConfirmation(overlaps.take(20))
         }
         persist(before, after)
-        jdbc.sql("UPDATE schedule_revision SET revision = revision + 1 WHERE id = 1").update()
+        advanceRevision()
         return revision + 1
+    }
+
+    private fun advanceRevision() {
+        jdbc.sql("UPDATE schedule_revision SET revision = revision + 1 WHERE id = 1").update()
     }
 
     private fun validateInput(input: ShiftInput, checkRecurrence: Boolean) {
@@ -308,7 +338,7 @@ internal fun findOverlaps(occurrences: List<Occurrence>, affected: (Occurrence) 
     return result
 }
 
-private fun validateDate(date: LocalDate) {
+internal fun validateDate(date: LocalDate) {
     if (date.year !in 1900..9998) bad("Choose a valid calendar date.")
 }
 private fun bad(message: String): Nothing = throw ResponseStatusException(HttpStatus.BAD_REQUEST, message)

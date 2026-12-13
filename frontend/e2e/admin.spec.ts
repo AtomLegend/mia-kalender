@@ -1,4 +1,5 @@
-import { expect, test } from '@playwright/test'
+import { devices, expect, test } from '@playwright/test'
+import { asDate, labelDate, today } from '../src/calendar'
 
 test('admin creates and replaces an invitation, sees the family session and revokes it', async ({
   page,
@@ -30,7 +31,7 @@ test('admin creates and replaces an invitation, sees the family session and revo
   const link = await invitation.getByLabel('Einladungslink').inputValue()
   await invitation.getByRole('button', { name: 'Schliessen' }).click()
 
-  const familyContext = await browser.newContext()
+  const familyContext = await browser.newContext(devices['Pixel 7'])
   try {
     const family = await familyContext.newPage()
     await family.goto(link)
@@ -38,6 +39,30 @@ test('admin creates and replaces an invitation, sees the family session and revo
     await expect(
       family.getByRole('heading', { name: 'Betreuung', exact: true }),
     ).toBeVisible()
+
+    await family.getByRole('button', { name: 'Betreuung eintragen' }).click()
+    await family.getByLabel('Test Betreuung').check()
+    await family.getByRole('button', { name: 'Speichern', exact: true }).click()
+    await expect(family.getByText('Betreuung gespeichert.')).toBeVisible()
+
+    await family.getByRole('button', { name: 'Ferien eintragen' }).click()
+    const vacation = family.getByRole('dialog', { name: 'Ferien eintragen' })
+    await vacation.getByLabel('Titel').fill('Auszeit am See')
+    await vacation.getByRole('button', { name: 'Ferien speichern' }).click()
+    await expect(vacation.getByRole('alert')).toContainText('Betreuung während der Ferien')
+    await vacation.getByRole('button', { name: 'Trotzdem speichern' }).click()
+    await expect(family.getByText('Ferien gespeichert.')).toBeVisible()
+    const entry = family.getByRole('button', { name: /Ferien Auszeit am See/ })
+    await expect(entry).toHaveCSS('background-color', 'rgb(255, 242, 242)')
+    await family.getByRole('button', { name: 'Monat', exact: true }).click()
+    const day = family.getByRole('button', { name: labelDate.format(asDate(today())) + ', Einträge: 1, Ferien: 1' })
+    await expect(day.getByText('Ferien')).toBeVisible()
+    await day.click()
+    await entry.click()
+    const vacationDetails = family.getByRole('dialog', { name: 'Auszeit am See' })
+    await expect(vacationDetails).toHaveCSS('background-color', 'rgb(255, 242, 242)')
+    await expect(vacationDetails.getByText('Test Betreuung', { exact: true })).toBeVisible()
+    await vacationDetails.getByRole('button', { name: 'Schliessen' }).click()
 
     const member = page.getByRole('article', { name: 'Test Betreuung' })
     await expect(member.getByText('Ansehen und bearbeiten')).toBeVisible()
