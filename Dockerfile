@@ -11,7 +11,7 @@ COPY gradlew build.gradle.kts settings.gradle.kts ./
 COPY gradle/ gradle/
 COPY src/ src/
 COPY --from=frontend /source/frontend/dist/ frontend/dist/
-RUN ./gradlew --no-daemon bootJar
+RUN bash gradle/run-with-maven-retry.sh bootJar
 
 FROM eclipse-temurin:21-jre-jammy
 RUN apt-get update && apt-get install -y --no-install-recommends curl \
