@@ -1,0 +1,181 @@
+otelcol.receiver.otlp "app" {
+  http {
+    endpoint = "0.0.0.0:4318"
+  }
+  output {
+    traces  = [otelcol.processor.filter.app.input]
+    metrics = [otelcol.processor.filter.app.input]
+  }
+}
+
+otelcol.processor.filter "app" {
+  error_mode = "propagate"
+  traces {
+    span = [
+      "Len(links) > 0",
+      `kind != SPAN_KIND_SERVER and kind != SPAN_KIND_CLIENT`,
+      `kind == SPAN_KIND_CLIENT and not IsMatch(attributes["server.address"], "^(fcm[.]googleapis[.]com|([a-z0-9-]+[.])*web[.]push[.]apple[.]com)$")`,
+    ]
+    spanevent = ["true"]
+  }
+  metrics {
+    metric = [`not IsMatch(name, "^(jvm[.]memory[.]used|jvm[.]cpu[.]recent_utilization|jvm[.]thread[.]count|http[.]server[.]request[.]duration|db[.]client[.]connection[.]count|hikaricp[.]connections[.](active|idle))$")`]
+  }
+  output {
+    traces  = [otelcol.processor.transform.app.input]
+    metrics = [otelcol.processor.transform.app.input]
+  }
+}
+
+otelcol.processor.transform "app" {
+  error_mode = "propagate"
+  trace_statements {
+    context = "resource"
+    statements = [
+      "keep_keys(attributes, [])",
+      `set(attributes["service.name"], "mia-kalender")`,
+    ]
+  }
+  trace_statements {
+    context = "scope"
+    statements = [
+      "keep_keys(attributes, [])",
+      `set(name, "mia-http")`,
+      `set(version, "")`,
+    ]
+  }
+  trace_statements {
+    context = "span"
+    statements = [
+      `set(name, "HTTP server")`,
+      `set(name, "Web Push") where kind == SPAN_KIND_CLIENT`,
+      `set(attributes["mia.push.provider"], "Apple") where kind == SPAN_KIND_CLIENT and attributes["server.address"] != "fcm.googleapis.com"`,
+      `set(attributes["mia.push.provider"], "Google") where kind == SPAN_KIND_CLIENT and attributes["server.address"] == "fcm.googleapis.com"`,
+      `set(status.message, "")`,
+      `set(trace_state, "")`,
+      `delete_key(attributes, "mia.push.provider") where kind == SPAN_KIND_SERVER`,
+      `keep_keys(attributes, ["mia.push.provider", "http.request.method", "http.response.status_code", "http.request.header.x_mia_request_id", "http.request.header.x-mia-request-id"])`,
+      `delete_key(attributes, "http.request.method") where not IsMatch(attributes["http.request.method"], "^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT)$")`,
+      `set(attributes["mia.request.id"], attributes["http.request.header.x_mia_request_id"][0]) where kind == SPAN_KIND_SERVER and IsList(attributes["http.request.header.x_mia_request_id"]) and Len(attributes["http.request.header.x_mia_request_id"]) == 1 and IsMatch(attributes["http.request.header.x_mia_request_id"][0], "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")`,
+      `set(attributes["mia.request.id"], attributes["http.request.header.x-mia-request-id"][0]) where kind == SPAN_KIND_SERVER and IsList(attributes["http.request.header.x-mia-request-id"]) and Len(attributes["http.request.header.x-mia-request-id"]) == 1 and IsMatch(attributes["http.request.header.x-mia-request-id"][0], "^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$")`,
+      `delete_key(attributes, "http.request.header.x_mia_request_id")`,
+      `delete_key(attributes, "http.request.header.x-mia-request-id")`,
+      `delete_key(attributes, "http.response.status_code") where not IsInt(attributes["http.response.status_code"])`,
+    ]
+  }
+  metric_statements {
+    context = "resource"
+    statements = [
+      "keep_keys(attributes, [])",
+      `set(attributes["service.name"], "mia-kalender")`,
+    ]
+  }
+  metric_statements {
+    context = "scope"
+    statements = [
+      "keep_keys(attributes, [])",
+      `set(name, "mia-metrics")`,
+      `set(version, "")`,
+    ]
+  }
+  metric_statements {
+    context = "metric"
+    statements = [`set(description, "")`]
+  }
+  metric_statements {
+    context = "datapoint"
+    statements = [
+      `keep_keys(attributes, ["http.request.method", "http.response.status_code", "jvm.memory.type", "db.client.connection.state"])`,
+      `delete_key(attributes, "http.request.method") where not IsMatch(attributes["http.request.method"], "^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT)$")`,
+      `delete_key(attributes, "http.response.status_code") where not IsInt(attributes["http.response.status_code"])`,
+      `delete_key(attributes, "jvm.memory.type") where not IsMatch(attributes["jvm.memory.type"], "^(heap|non_heap)$")`,
+      `delete_key(attributes, "db.client.connection.state") where not IsMatch(attributes["db.client.connection.state"], "^(idle|used)$")`,
+    ]
+  }
+  output {
+    traces  = [otelcol.processor.batch.safe.input]
+    metrics = [otelcol.processor.batch.safe.input]
+  }
+}
+
+loki.source.file "caddy" {
+  targets = [{"__path__" = "/var/log/mia-kalender/access.json"}]
+  forward_to = [loki.process.caddy.receiver]
+}
+
+loki.process "caddy" {
+  stage.json {
+    expressions = {
+      method = "mia_method",
+      route = "mia_route",
+      request_id = "mia_request_id",
+      status = "status",
+      duration = "duration",
+      ts = "ts",
+    }
+    drop_malformed = true
+  }
+  stage.timestamp {
+    source = "ts"
+    format = "Unix"
+    action_on_failure = "skip"
+  }
+  stage.template {
+    source = "safe"
+    template = `method={{ if regexMatch "^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT)$" .method }}{{ .method }}{{ else }}OTHER{{ end }} route={{ if regexMatch "^(/|/other|/admin|/assets|/actuator/health|/api/(auth|admin|schedule|reminders))$" .route }}{{ .route }}{{ else }}/other{{ end }} status={{ if regexMatch "^[0-9]{3}$" .status }}{{ .status }}{{ else }}000{{ end }} duration={{ if regexMatch "^[0-9]+([.][0-9]+)?([eE][-+]?[0-9]+)?$" .duration }}{{ .duration }}{{ else }}0{{ end }} request_id={{ if regexMatch "^[a-f0-9-]{36}$" .request_id }}{{ .request_id }}{{ else }}none{{ end }}`
+  }
+  stage.output {
+    source = "safe"
+  }
+  stage.static_labels {
+    values = {"service_name" = "mia-caddy"}
+  }
+  stage.match {
+    selector = `{service_name="mia-caddy"} !~ "^method="`
+    action = "drop"
+  }
+  forward_to = [otelcol.receiver.loki.caddy.receiver]
+}
+
+otelcol.receiver.loki "caddy" {
+  output {
+    logs = [otelcol.processor.transform.caddy.input]
+  }
+}
+
+otelcol.processor.transform "caddy" {
+  log_statements {
+    context = "resource"
+    statements = [
+      "keep_keys(attributes, [])",
+      `set(attributes["service.name"], "mia-caddy")`,
+    ]
+  }
+  log_statements {
+    context = "log"
+    statements = ["keep_keys(attributes, [])"]
+  }
+  output {
+    logs = [otelcol.processor.batch.safe.input]
+  }
+}
+
+otelcol.processor.batch "safe" {
+  output {
+    logs    = [otelcol.exporter.otlphttp.safe.input]
+    metrics = [otelcol.exporter.otlphttp.safe.input]
+    traces  = [otelcol.exporter.otlphttp.safe.input]
+  }
+}
+
+otelcol.auth.basic "grafana" {
+  username = sys.env("MIA_OTLP_USER")
+  password = sys.env("MIA_OTLP_TOKEN")
+}
+
+otelcol.exporter.otlphttp "safe" {
+  client {
+    endpoint = sys.env("MIA_OTLP_ENDPOINT")
+    auth = otelcol.auth.basic.grafana.handler
+  }
+}

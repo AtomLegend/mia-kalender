@@ -11,6 +11,15 @@ services:
       PUBLIC_URL: ${PUBLIC_URL:?Set the public HTTPS origin}
       SECURE_COOKIE: "true"
       FORWARD_HEADERS_STRATEGY: native
+      JAVA_TOOL_OPTIONS: ${MIA_JAVA_TOOL_OPTIONS:-}
+      OTEL_SERVICE_NAME: mia-kalender
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://mia-alloy:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_LOGS_EXPORTER: none
+      OTEL_PROPAGATORS: none
+      OTEL_METRICS_EXEMPLAR_FILTER: always_off
+      OTEL_INSTRUMENTATION_MICROMETER_ENABLED: "true"
+      OTEL_INSTRUMENTATION_HTTP_SERVER_CAPTURE_REQUEST_HEADERS: X-Mia-Request-Id
     depends_on:
       db:
         condition: service_healthy

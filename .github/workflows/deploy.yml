@@ -77,10 +77,11 @@ jobs:
           cleanup() {
             rm -f -- "$staging/release.sh" "$staging/compose.yaml"
             rm -f -- "$staging/previous-release.sh" "$staging/previous-compose.yaml"
+            rm -rf -- "$staging/monitoring"
             rmdir -- "$staging"
           }
           trap cleanup EXIT
-          tar -xf - -C "$staging" -- release.sh compose.yaml
+          tar -xf - -C "$staging" -- release.sh compose.yaml monitoring
           bash -n "$staging/release.sh"
           test -s "$staging/compose.yaml"
           chmod 0755 "$staging/release.sh"
@@ -89,6 +90,10 @@ jobs:
             flock -n 9
             if [[ -f compose.yaml ]]; then cp -p -- compose.yaml "$staging/previous-compose.yaml"; fi
             if [[ -f release.sh ]]; then cp -p -- release.sh "$staging/previous-release.sh"; fi
+            mkdir -p monitoring
+            for file in compose.yaml config.alloy install-caddy.sh caddy-monitoring.caddy; do
+              mv -fT -- "$staging/monitoring/$file" "monitoring/$file"
+            done
             mv -fT -- "$staging/compose.yaml" compose.yaml
             mv -fT -- "$staging/release.sh" release.sh
           ) 9>.deploy.lock
@@ -110,7 +115,8 @@ jobs:
           REMOTE
           )
 
-          tar -C deploy -cf - release.sh compose.yaml | \
+          tar -C deploy -cf - release.sh compose.yaml monitoring/compose.yaml monitoring/config.alloy \
+            monitoring/install-caddy.sh monitoring/caddy-monitoring.caddy | \
             ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$RUNNER_TEMP/mia_known_hosts" -i "$RUNNER_TEMP/mia_deploy_key" \
             "$DEPLOY_USER@$DEPLOY_HOST" "bash -c '$install_and_deploy' -- '$image@$digest'"

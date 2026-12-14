@@ -55,6 +55,16 @@ jobs:
           echo "::add-mask::$MIA_E2E_INVITE"
           export MIA_E2E_INVITE
           npm --prefix frontend run e2e
+      - name: Monitoring provisioning tests
+        run: python3 -m unittest discover -s monitoring -v
+      - name: Monitoring privacy and recovery smoke test
+        env:
+          DB_PASSWORD: disposable-monitoring-lab
+        run: |
+          lab=(docker compose -p mia-monitoring-lab -f compose.yaml -f compose.monitoring.yaml)
+          trap '"${lab[@]}" down --volumes' EXIT
+          "${lab[@]}" up --no-build --wait --wait-timeout 150
+          python3 monitoring/smoke.py
       - name: Diagnostics
         if: failure()
         env:

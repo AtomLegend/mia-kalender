@@ -1,0 +1,42 @@
+(mia_monitoring) {
+    map {http.request.uri.path} {mia_route} {
+        / /
+        /admin /admin
+        /actuator/health /actuator/health
+        ~^/api/auth(/|$) /api/auth
+        ~^/api/admin(/|$) /api/admin
+        ~^/api/schedule(/|$) /api/schedule
+        ~^/api/reminders(/|$) /api/reminders
+        ~^/assets/ /assets
+        default /other
+    }
+
+    map {http.request.method} {mia_method} {
+        ~^(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS|TRACE|CONNECT)$ {http.request.method}
+        default OTHER
+    }
+
+    request_header X-Mia-Request-Id {http.request.uuid}
+    log_append mia_request_id {http.request.uuid}
+    log_append mia_route {mia_route}
+    log_append mia_method {mia_method}
+
+    log {
+        output file /var/log/mia-kalender/access.json {
+            roll_size 10MiB
+            roll_keep 2
+            roll_keep_for 24h
+            mode 0600
+        }
+        format filter {
+            wrap json
+            fields {
+                request delete
+                resp_headers delete
+                user_id delete
+                err_id delete
+                err_trace delete
+            }
+        }
+    }
+}

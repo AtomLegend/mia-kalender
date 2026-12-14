@@ -13,3 +13,5 @@ frontend/test-results/
 backups/
 invite-*.png
 .DS_Store
+/deploy/monitoring/.ingest.*
+__pycache__/

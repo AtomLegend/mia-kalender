@@ -106,3 +106,7 @@ npm --prefix frontend run build
 The Kotlin integration tests use Docker via Testcontainers. To use an existing **disposable** PostgreSQL database, set `MIA_TEST_DATABASE_URL`, `MIA_TEST_DATABASE_USER`, and `MIA_TEST_DATABASE_PASSWORD`. The tests truncate their tables. For frontend hot reload, run `npm --prefix frontend run dev` with the API listening on port 8080.
 
 GitHub CI builds and browser-tests the image and publishes passing `main` builds. For optional server deployment, follow the [deployment runbook](deploy/README.md).
+
+## Monitoring
+
+See [Monitoring.md](Monitoring.md) for Grafana Cloud setup, request inspection, alerts, and a local OpenTelemetry lab.

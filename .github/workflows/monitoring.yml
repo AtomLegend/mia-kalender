@@ -1,0 +1,56 @@
+name: Set up monitoring
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: family-production
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: production
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Provision Grafana Cloud resources
+        env:
+          MONITORING_SETUP: ${{ secrets.MONITORING_SETUP }}
+        run: python3 monitoring/provision.py --ingest-file "$RUNNER_TEMP/mia-ingest"
+      - name: Store the ingest credential on the server
+        env:
+          DEPLOY_HOST: ${{ vars.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ vars.DEPLOY_USER || 'kalender-deploy' }}
+          DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$DEPLOY_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ||
+                ! "$DEPLOY_USER" =~ ^[a-z_][a-z0-9_-]*$ ||
+                -z "$DEPLOY_KEY" || -z "$DEPLOY_KNOWN_HOSTS" ]]; then
+            echo '::error::Configure the deployment host and SSH credentials first.'
+            exit 1
+          fi
+          umask 077
+          trap 'rm -f -- "$RUNNER_TEMP/mia-ingest" "$RUNNER_TEMP/mia_monitor_key" "$RUNNER_TEMP/mia_monitor_hosts"' EXIT
+          printf '%s\n' "${DEPLOY_KEY//$'\r'/}" > "$RUNNER_TEMP/mia_monitor_key"
+          printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$RUNNER_TEMP/mia_monitor_hosts"
+          ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$RUNNER_TEMP/mia_monitor_hosts" -i "$RUNNER_TEMP/mia_monitor_key" \
+            "$DEPLOY_USER@$DEPLOY_HOST" 'set -eu
+              umask 077
+              cd /opt/mia-kalender/deploy
+              mkdir -p monitoring
+              temp=$(mktemp monitoring/.ingest.XXXXXXXX)
+              if cat > "$temp" && test -s "$temp"; then
+                mv -fT -- "$temp" monitoring/.ingest.env
+              else
+                rm -f -- "$temp"
+                exit 1
+              fi' < "$RUNNER_TEMP/mia-ingest"

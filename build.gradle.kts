@@ -9,6 +9,10 @@ repositories {
     mavenCentral()
 }
 
+val otelAgent by configurations.creating {
+    isTransitive = false
+}
+
 kotlin {
     jvmToolchain(21)
     compilerOptions {
@@ -17,6 +21,7 @@ kotlin {
 }
 
 dependencies {
+    add(otelAgent.name, "io.opentelemetry.javaagent:opentelemetry-javaagent:2.34.0")
     implementation("org.jetbrains.kotlin:kotlin-reflect")
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
     implementation("org.springframework.boot:spring-boot-starter-actuator")
@@ -42,6 +47,12 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-testcontainers")
     testImplementation("org.testcontainers:testcontainers-postgresql")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
+}
+
+tasks.register<Copy>("copyOtelAgent") {
+    from(otelAgent)
+    into(layout.buildDirectory.dir("otel"))
+    rename { "agent.jar" }
 }
 
 tasks.withType<Test>().configureEach {

@@ -12,3 +12,4 @@ deploy/.env.????????
 .previous-release.env
 backups
 invite-*.png
+deploy/monitoring/.ingest.*

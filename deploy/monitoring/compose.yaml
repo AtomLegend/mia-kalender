@@ -1,0 +1,20 @@
+services:
+  mia-alloy:
+    image: grafana/alloy:v1.22.1
+    command: [run, --storage.path=/var/lib/alloy, /etc/alloy/config.alloy]
+    restart: unless-stopped
+    environment:
+      MIA_OTLP_ENDPOINT: ${MIA_OTLP_ENDPOINT:?Set the Grafana OTLP endpoint}
+      MIA_OTLP_USER: ${MIA_OTLP_USER:?Set the Grafana OTLP instance ID}
+      MIA_OTLP_TOKEN: ${MIA_OTLP_TOKEN:?Set the Grafana ingest token}
+    volumes:
+      - ./config.alloy:/etc/alloy/config.alloy:ro
+      - /var/log/mia-kalender:/var/log/mia-kalender:ro
+      - alloy-data:/var/lib/alloy
+    networks: [app]
+networks:
+  app:
+    external: true
+    name: mia-kalender_default
+volumes:
+  alloy-data:

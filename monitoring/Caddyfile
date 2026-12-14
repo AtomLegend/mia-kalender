@@ -1,0 +1,6 @@
+import /etc/caddy/mia-monitoring.caddy
+
+http://:8180 {
+    import mia_monitoring
+    reverse_proxy app:8080
+}

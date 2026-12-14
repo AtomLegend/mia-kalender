@@ -82,3 +82,7 @@ docker compose -p mia-kalender --env-file .env --env-file .release.env exec -T d
 ```
 
 Use the image from the recovered release. Revoke previously issued invitations and sessions for each account after restoring, since the dump can restore authentication records that were later used or revoked. Issue new invitations and confirm the agenda and a sample shift before reopening access.
+
+## Optional monitoring
+
+Follow [Monitoring.md](../Monitoring.md) to configure Grafana Cloud Free and enable filtered Caddy access logs. Normal app releases manage the Alloy collector once monitoring is configured.

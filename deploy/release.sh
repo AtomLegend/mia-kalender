@@ -24,7 +24,7 @@ if [[ "$image" == admin ]]; then
   exec 9>.deploy.lock
   flock -n 9
   shift
-  compose .release.env run --rm app admin "$@"
+  compose .release.env run --rm -e JAVA_TOOL_OPTIONS= app admin "$@"
   exit
 fi
 if [[ "$image" == deploy ]]; then
@@ -64,6 +64,11 @@ fi
 printf 'APP_IMAGE=%s\n' "$image" > "$release"
 
 compose "$release" pull app
+if [[ -s monitoring/.ingest.env ]] &&
+    [[ $(docker image inspect --format '{{ index .Config.Labels "ch.miakalender.otel-agent" }}' "$image") == true ]]; then
+  printf 'MIA_JAVA_TOOL_OPTIONS=-javaagent:/app/otel-agent.jar\n' >> "$release"
+fi
+
 if [[ -f .release.env ]]; then
   mkdir -p backups
   backup=$(mktemp "backups/mia-$(date -u +%Y%m%dT%H%M%SZ).XXXXXX.dump")
@@ -101,3 +106,8 @@ if [[ -f .release.env ]]; then
   cp -- .release.env .previous-release.env
 fi
 mv -- "$release" .release.env
+
+if [[ -s monitoring/.ingest.env ]] && ! timeout 60 docker compose -p mia-monitoring \
+  --env-file monitoring/.ingest.env -f monitoring/compose.yaml up -d --force-recreate; then
+  echo 'Warning: the monitoring collector could not be updated. The application release is active.' >&2
+fi

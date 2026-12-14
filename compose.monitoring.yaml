@@ -1,0 +1,43 @@
+services:
+  app:
+    ports: !reset []
+    environment:
+      PUBLIC_URL: http://localhost:8180
+      JAVA_TOOL_OPTIONS: -javaagent:/app/otel-agent.jar
+      OTEL_SERVICE_NAME: mia-kalender
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://mia-alloy:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_LOGS_EXPORTER: none
+      OTEL_PROPAGATORS: none
+      OTEL_METRICS_EXEMPLAR_FILTER: always_off
+      OTEL_INSTRUMENTATION_MICROMETER_ENABLED: "true"
+      OTEL_INSTRUMENTATION_HTTP_SERVER_CAPTURE_REQUEST_HEADERS: X-Mia-Request-Id
+  caddy:
+    image: caddy:2.10.2-alpine
+    ports:
+      - 127.0.0.1:8180:8180
+    volumes:
+      - ./monitoring/Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./deploy/monitoring/caddy-monitoring.caddy:/etc/caddy/mia-monitoring.caddy:ro
+      - access-logs:/var/log/mia-kalender
+  mia-alloy:
+    image: grafana/alloy:v1.22.1
+    command: [run, --storage.path=/var/lib/alloy, /etc/alloy/config.alloy]
+    environment:
+      MIA_OTLP_ENDPOINT: http://grafana:4318
+      MIA_OTLP_USER: local
+      MIA_OTLP_TOKEN: local
+    volumes:
+      - ./deploy/monitoring/config.alloy:/etc/alloy/config.alloy:ro
+      - access-logs:/var/log/mia-kalender:ro
+      - alloy-data:/var/lib/alloy
+  grafana:
+    image: grafana/otel-lgtm:0.43.0
+    ports:
+      - 127.0.0.1:3000:3000
+    volumes:
+      - grafana-data:/data
+volumes:
+  access-logs:
+  alloy-data:
+  grafana-data:
