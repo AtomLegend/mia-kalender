@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   admin,
   ApiError,
@@ -7,6 +7,7 @@ import {
 } from './api'
 import './admin.css'
 import { AdminBackups } from './admin-backups'
+import { AdminHistory } from './admin-history'
 
 const timestamp = new Intl.DateTimeFormat('de-CH', {
   dateStyle: 'medium',
@@ -39,6 +40,7 @@ export function AdminApp() {
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const [attempt, setAttempt] = useState(0)
+  const [showHistory, setShowHistory] = useState(false)
 
   useEffect(() => {
     let active = true
@@ -96,10 +98,11 @@ export function AdminApp() {
     }
   }
 
-  function expired() {
+  const expired = useCallback(() => {
+    setShowHistory(false)
     setUsername(null)
     setError('Deine Admin-Sitzung ist abgelaufen. Melde dich erneut an.')
-  }
+  }, [])
 
   return (
     <>
@@ -130,8 +133,20 @@ export function AdminApp() {
       )}
       {username ? (
         <>
-          <MemberManagement onExpired={expired} />
-          <AdminBackups onExpired={expired} />
+          <nav className="shell admin-section-nav" aria-label="Verwaltung">
+            <button type="button" className="quiet" aria-pressed={!showHistory} onClick={() => setShowHistory(false)}>
+              Familienkonten
+            </button>
+            <button type="button" className="quiet" aria-pressed={showHistory} onClick={() => setShowHistory(true)}>
+              Kalenderverlauf
+            </button>
+          </nav>
+          {showHistory ? <AdminHistory onExpired={expired} /> : (
+            <>
+              <MemberManagement onExpired={expired} />
+              <AdminBackups onExpired={expired} />
+            </>
+          )}
         </>
       ) : (
         <main className="shell sign-in">
@@ -324,8 +339,8 @@ function MemberManagement({ onExpired }: { onExpired: () => void }) {
       <div className="admin-members">
         {list?.members.map((member) => {
           const now = clientTime + clientOffset
-          const active = member.expiresAt.filter(
-            (expiry) => Date.parse(expiry) > now,
+          const active = member.sessions.filter(
+            (session) => Date.parse(session.expiresAt) > now,
           )
           return (
             <article
@@ -348,16 +363,25 @@ function MemberManagement({ onExpired }: { onExpired: () => void }) {
                     {member.caregiver ? 'Einteilbar' : 'Nicht einteilbar'}
                   </dd>
                 </div>
+                <div>
+                  <dt>Zuletzt im Kalender</dt>
+                  <dd>{member.lastSeen ? (
+                    <time dateTime={member.lastSeen}>{timestamp.format(new Date(member.lastSeen))}</time>
+                  ) : 'Noch nicht erfasst'}</dd>
+                </div>
               </dl>
               <h4>Aktive Sitzungen</h4>
               {active.length ? (
                 <ul>
-                  {active.map((expiry, index) => (
-                    <li key={expiry + index}>
-                      <time dateTime={expiry}>
-                        {timestamp.format(new Date(expiry))}
-                      </time>{' '}
-                      · noch {remaining(expiry, now)}
+                  {active.map((session, index) => (
+                    <li key={session.expiresAt + index}>
+                      <strong>{session.deviceLabel ?? 'Unbekanntes Gerät'}</strong>
+                      <div>Zuletzt im Kalender: {session.lastSeen ? (
+                        <time dateTime={session.lastSeen}>{timestamp.format(new Date(session.lastSeen))}</time>
+                      ) : 'Noch nicht erfasst'}</div>
+                      <div>Gültig bis <time dateTime={session.expiresAt}>
+                        {timestamp.format(new Date(session.expiresAt))}
+                      </time>{' '}· noch {remaining(session.expiresAt, now)}</div>
                     </li>
                   ))}
                 </ul>

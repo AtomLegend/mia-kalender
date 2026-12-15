@@ -2,6 +2,7 @@ package ch.miakalender
 
 import org.springframework.http.HttpStatus
 import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.security.core.annotation.AuthenticationPrincipal
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
 import org.springframework.web.bind.annotation.*
@@ -122,7 +123,12 @@ internal data class ScheduleState(
 }
 
 @Service
-class Schedule(private val jdbc: JdbcClient, private val accounts: Accounts, private val vacations: Vacations) {
+class Schedule(
+    private val jdbc: JdbcClient,
+    private val accounts: Accounts,
+    private val vacations: Vacations,
+    private val history: CalendarHistory,
+) {
     @Transactional
     internal fun reminderSnapshot(): ScheduleState {
         revision("FOR SHARE")
@@ -142,28 +148,38 @@ class Schedule(private val jdbc: JdbcClient, private val accounts: Accounts, pri
     fun changeVacation(principal: FamilyPrincipal, change: VacationChange): Long {
         val revision = revision("FOR UPDATE")
         if (change.revision != revision) throw VacationRevisionChanged(revision)
-        vacations.change(principal, change) { from, until ->
+        val (before, after) = vacations.change(principal, change) { from, until ->
             read().conflicts(from, until, principal.id, VacationConflict.LIMIT + 1)
         }
+        if (before == after) return revision
+        val actor = history.actor(principal)
+        val event = checkNotNull(after ?: before)
+        val names = mapOf(actor.id to "${actor.name} (${actor.id})")
+        history.record(actor, event.id, "vacation", "event", event.fromDate,
+            CalendarChangeSet(CalendarDelta(before?.values(names), after?.values(names))))
         advanceRevision()
         return revision + 1
     }
 
     @Transactional
-    fun change(change: ShiftChange): Long {
+    fun change(principal: FamilyPrincipal, change: ShiftChange): Long {
         val revision = revision("FOR UPDATE")
         if (revision != change.revision) throw ResponseStatusException(HttpStatus.CONFLICT, "Schedule changed.")
+        val actor = history.actor(principal)
         val before = read()
         val shifts = before.shifts.toMutableMap()
         val exceptions = before.exceptions.toMutableMap()
         val affected = mutableSetOf<UUID>()
         val onlySlots = mutableSetOf<OccurrenceKey>()
+        val separated = mutableMapOf<LocalDate, UUID>()
+        var replacementId: UUID? = null
         val input = change.shift
         if (input != null) validateInput(input, change.shiftId == null || change.scope == Scope.FUTURE)
         val range = when (val id = change.shiftId) {
             null -> {
                 if (input == null || change.slot != null) bad("A new shift requires details.")
                 val shift = newShift(input)
+                replacementId = shift.id
                 shifts[shift.id] = shift
                 affected += shift.id
                 warningRange(input)
@@ -197,6 +213,7 @@ class Schedule(private val jdbc: JdbcClient, private val accounts: Accounts, pri
                                 bad("The interval of an existing series cannot change.")
                             }
                             newShift(it.copy(intervalWeeks = shift.intervalWeeks)).also { next ->
+                                replacementId = next.id
                                 shifts[next.id] = next
                                 affected += next.id
                             }
@@ -211,6 +228,7 @@ class Schedule(private val jdbc: JdbcClient, private val accounts: Accounts, pri
                                 exceptions[OccurrenceKey(replacement.id, oldKey.slot)] = details
                             } else if (details != null) {
                                 val standalone = Shift(UUID.randomUUID(), details, false, null)
+                                separated[oldKey.slot] = standalone.id
                                 shifts[standalone.id] = standalone
                                 affected += standalone.id
                             }
@@ -221,6 +239,8 @@ class Schedule(private val jdbc: JdbcClient, private val accounts: Accounts, pri
             }
         }
         val after = ScheduleState(shifts, exceptions)
+        val names = accounts.members().associate { it.id to "${it.displayName} (${it.id})" }
+        if (shiftAudit(change, before, after, replacementId, separated, names).changes.unchanged) return revision
         if (range != null && !change.confirmOverlap) {
             val overlaps = findOverlaps(after.between(range.first, range.second)) {
                 it.shiftId in affected || it.key in onlySlots
@@ -228,6 +248,9 @@ class Schedule(private val jdbc: JdbcClient, private val accounts: Accounts, pri
             if (overlaps.isNotEmpty()) throw OverlapConfirmation(overlaps.take(20))
         }
         persist(before, after)
+        val saved = read()
+        val audit = shiftAudit(change, before, saved, replacementId, separated, names)
+        history.record(actor, audit.eventId, "shift", audit.scope, audit.date, audit.changes)
         advanceRevision()
         return revision + 1
     }
@@ -351,7 +374,8 @@ class ScheduleController(private val schedule: Schedule) {
     fun view(@RequestParam from: LocalDate, @RequestParam until: LocalDate) = schedule.view(from, until)
 
     @PostMapping("/changes")
-    fun change(@RequestBody change: ShiftChange) = mapOf("revision" to schedule.change(change))
+    fun change(@AuthenticationPrincipal principal: FamilyPrincipal, @RequestBody change: ShiftChange) =
+        mapOf("revision" to schedule.change(principal, change))
 
     @ExceptionHandler(OverlapConfirmation::class)
     @ResponseStatus(HttpStatus.CONFLICT)

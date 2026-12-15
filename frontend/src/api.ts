@@ -93,16 +93,20 @@ async function post<T>(
   path: string,
   payload?: unknown,
   csrfPath = '/api/auth/csrf',
+  signal?: AbortSignal,
 ): Promise<T> {
-  const csrf = await json<{ header: string; token: string }>(csrfPath)
+  const csrf = await json<{ header: string; token: string }>(csrfPath, { signal })
   return json<T>(path, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', [csrf.header]: csrf.token },
     body: payload === undefined ? undefined : JSON.stringify(payload),
+    signal,
   })
 }
 
 export const session = () => json<Session>('/api/auth/session')
+export const reportActivity = (deviceLabel: string | undefined, signal: AbortSignal) =>
+  post<void>('/api/auth/activity', { deviceLabel }, '/api/auth/csrf', signal)
 export const signIn = (token: string) =>
   post<Session>('/api/auth/invite', { token })
 export const signOut = () => post<void>('/api/auth/logout')
@@ -138,7 +142,31 @@ export interface AdminMember {
   id: string
   displayName: string
   caregiver: boolean
-  expiresAt: string[]
+  lastSeen: string | null
+  sessions: {
+    deviceLabel: string | null
+    lastSeen: string | null
+    expiresAt: string
+  }[]
+}
+
+export interface HistoryEntry {
+  id: string
+  changedAt: string
+  actorId: string
+  actorName: string
+  eventType: 'shift' | 'vacation'
+  action: 'added' | 'edited' | 'deleted'
+  scope: 'event' | 'occurrence' | 'future'
+  eventDate: string
+}
+
+export type HistoryValue = string | string[] | null
+
+export interface HistoryDelta {
+  before: Record<string, HistoryValue> | null
+  after: Record<string, HistoryValue> | null
+  slot?: string
 }
 
 export interface AdminMemberList {
@@ -162,6 +190,16 @@ export const admin = {
     adminPost<{ username: string }>('/login', { username, password }),
   logout: () => adminPost<void>('/logout'),
   members: () => json<AdminMemberList>('/api/admin/members'),
+  history: (before?: string, signal?: AbortSignal) =>
+    json<{ entries: HistoryEntry[]; next: string | null }>(
+      '/api/admin/history' + (before ? '?before=' + encodeURIComponent(before) : ''),
+      { signal },
+    ),
+  historyDetails: (id: string, signal?: AbortSignal) =>
+    json<{ event: HistoryDelta; related: HistoryDelta[] }>(
+      '/api/admin/history/' + encodeURIComponent(id),
+      { signal },
+    ),
   backups: () =>
     json<{ dates: string[]; restoreEnabled: boolean }>('/api/admin/backups'),
   importBackup: async (form: FormData) => {

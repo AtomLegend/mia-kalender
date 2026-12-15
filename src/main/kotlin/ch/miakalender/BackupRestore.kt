@@ -13,7 +13,8 @@ import java.io.InputStream
 import java.sql.DriverManager
 import javax.sql.DataSource
 
-private val restoreTables = listOf("family_member", "care_shift", "shift_exception", "caregiver_vacation", "reminder_preference")
+private val restoreTables = listOf("family_member", "care_shift", "shift_exception",
+    "caregiver_vacation", "reminder_preference", "calendar_history")
 
 @Component
 internal class BackupRestore(

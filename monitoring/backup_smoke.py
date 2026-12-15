@@ -107,6 +107,10 @@ def main():
             INSERT INTO care_shift (id, starts_at, ends_at, caregivers, note, weekly, interval_weeks)
                 VALUES ('6c7d00d4-61d4-4b3d-a097-b4c389946cde', '2030-01-01 10:00', '2030-01-01 12:00',
                 ARRAY['test-caregiver'], 'Recovery test shift', true, 2);
+            INSERT INTO calendar_history VALUES ('afca8f4a-6a47-4c60-a40c-1f5dd3664714', now(),
+                'test-caregiver', 'Recovery test', '6c7d00d4-61d4-4b3d-a097-b4c389946cde',
+                'shift', 'edited', 'event', '2030-01-01',
+                '{"event":{"before":{"note":"Previous note"},"after":{"note":"Recovery test shift"}},"related":[]}');
         """)
         source["MIA_BACKUP_KEY"] = key
         compose(SOURCE, source, "up", "--no-build", "-d", "--wait", "app")
@@ -141,6 +145,9 @@ def main():
         assert sql(TARGET, target, "SELECT interval_weeks FROM care_shift") == "2"
         assert sql(TARGET, target, "SELECT reminder_time FROM reminder_preference") == "18:30:00"
         assert json.loads(target_browser("/api/admin/session"))["username"] == USER
+        history = json.loads(target_browser("/api/admin/history/afca8f4a-6a47-4c60-a40c-1f5dd3664714"))
+        assert history["event"]["before"]["note"] == "Previous note"
+        assert history["event"]["after"]["note"] == "Recovery test shift"
         print("Verified signed backup download, staged recovery, authorization, and admin access.")
     finally:
         for project, env in ((TARGET, target), (SOURCE, source)):

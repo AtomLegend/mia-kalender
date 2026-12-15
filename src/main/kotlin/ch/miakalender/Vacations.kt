@@ -48,19 +48,19 @@ class Vacations(private val jdbc: JdbcClient) {
 
     internal fun change(
         principal: FamilyPrincipal, change: VacationChange, conflicts: (LocalDate, LocalDate) -> List<Occurrence>
-    ) {
+    ): Pair<Vacation?, Vacation?> {
         val allowed = jdbc.sql("""
             SELECT caregiver AND access_version = :version FROM family_member WHERE id = :id FOR UPDATE
         """).param("id", principal.id).param("version", principal.version)
             .query(Boolean::class.javaObjectType).optional().orElse(false)
         if (!allowed) throw ResponseStatusException(HttpStatus.FORBIDDEN)
-        if (change.id != null) requireOwner(change.id, principal.id)
+        val before = change.id?.let { requireOwner(it, principal.id) }
 
         val input = change.vacation
         if (input == null) {
             val id = change.id ?: throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Vacation required.")
             jdbc.sql("DELETE FROM caregiver_vacation WHERE id = :id").param("id", id).update()
-            return
+            return before to null
         }
         validateDate(input.fromDate)
         validateDate(input.toDate)
@@ -68,6 +68,9 @@ class Vacations(private val jdbc: JdbcClient) {
         if (input.toDate < input.fromDate || title.isEmpty() || title.codePointCount(0, title.length) > 120) {
             throw ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid vacation title or dates.")
         }
+        val id = change.id ?: UUID.randomUUID()
+        val after = Vacation(id, principal.id, title, input.fromDate, input.toDate)
+        if (before == after) return before to after
 
         val overlapping = conflicts(input.fromDate, input.toDate.plusDays(1))
         if (overlapping.isNotEmpty()) {
@@ -83,19 +86,21 @@ class Vacations(private val jdbc: JdbcClient) {
 
         if (change.id == null) {
             jdbc.sql("INSERT INTO caregiver_vacation VALUES (:id, :caregiver, :title, :from, :to)")
-                .param("id", UUID.randomUUID()).param("caregiver", principal.id).withDetails(input, title).update()
+                .param("id", id).param("caregiver", principal.id).withDetails(input, title).update()
         } else {
             jdbc.sql("UPDATE caregiver_vacation SET title = :title, from_date = :from, to_date = :to WHERE id = :id")
-                .param("id", change.id).withDetails(input, title).update()
+                .param("id", id).withDetails(input, title).update()
         }
+        return before to after
     }
 
-    private fun requireOwner(id: UUID, caregiver: String) {
-        val owner = jdbc.sql("SELECT caregiver_id FROM caregiver_vacation WHERE id = :id")
-            .param("id", id).query(String::class.java).optional().orElseThrow {
+    private fun requireOwner(id: UUID, caregiver: String): Vacation {
+        val vacation = jdbc.sql("SELECT * FROM caregiver_vacation WHERE id = :id")
+            .param("id", id).query(::read).optional().orElseThrow {
                 ResponseStatusException(HttpStatus.NOT_FOUND, "Vacation not found.")
             }
-        if (owner != caregiver) throw ResponseStatusException(HttpStatus.FORBIDDEN)
+        if (vacation.caregiverId != caregiver) throw ResponseStatusException(HttpStatus.FORBIDDEN)
+        return vacation
     }
 
     private fun StatementSpec.withDetails(input: VacationInput, title: String): StatementSpec =

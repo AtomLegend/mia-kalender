@@ -4,6 +4,7 @@ import { AdminApp } from './admin'
 import { InvitationScanner } from './invitation-scanner'
 import { ReminderPreferences, removeReminderDevice } from './reminder-preferences'
 import { VacationDialog } from './vacation-dialog'
+import { useCalendarActivity } from './calendar-activity'
 import * as api from './api'
 import type {
   Member,
@@ -63,6 +64,7 @@ function App() {
   const [busy, setBusy] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const [now, setNow] = useState(Date.now)
+  useCalendarActivity(account?.member.id, account?.expiresAt)
 
   useEffect(() => {
     const refresh = () => setNow(Date.now())

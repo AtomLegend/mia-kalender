@@ -34,6 +34,9 @@ test('admin creates and replaces an invitation, sees the family session and revo
   const familyContext = await browser.newContext(devices['Pixel 7'])
   try {
     const family = await familyContext.newPage()
+    await family.addInitScript(() => Object.defineProperty(navigator, 'userAgentData', {
+      configurable: true, value: { getHighEntropyValues: async () => ({ model: 'SM-S931B' }) },
+    }))
     await family.goto(link)
     await family.getByRole('button', { name: 'Einladung annehmen' }).click()
     await expect(
@@ -62,13 +65,27 @@ test('admin creates and replaces an invitation, sees the family session and revo
     const vacationDetails = family.getByRole('dialog', { name: 'Auszeit am See' })
     await expect(vacationDetails).toHaveCSS('background-color', 'rgb(255, 242, 242)')
     await expect(vacationDetails.getByText('Test Betreuung', { exact: true })).toBeVisible()
-    await vacationDetails.getByRole('button', { name: 'Schliessen' }).click()
+    await vacationDetails.getByRole('button', { name: 'Bearbeiten' }).click()
+    await family.getByLabel('Titel').fill('Auszeit in den Bergen')
+    await family.getByRole('button', { name: 'Ferien speichern' }).click()
+    await family.getByRole('button', { name: 'Trotzdem speichern' }).click()
+    await expect(family.getByRole('button', { name: /Ferien Auszeit in den Bergen/ })).toBeVisible()
 
     const member = page.getByRole('article', { name: 'Test Betreuung' })
     await expect(member.getByText('Ansehen und bearbeiten')).toBeVisible()
     await expect(member.getByText('Einteilbar', { exact: true })).toBeVisible()
     await page.getByRole('button', { name: 'Aktualisieren' }).click()
-    await expect(member.locator('time')).toHaveCount(1)
+    await expect(member.getByText('Samsung Galaxy S25')).toBeVisible()
+    await expect(member.locator('time')).toHaveCount(3)
+
+    await page.getByRole('button', { name: 'Kalenderverlauf' }).click()
+    const change = page.locator('article.history-entry').filter({ hasText: 'Geändert' }).first()
+    await expect(change.getByText(/Test Betreuung \(admin-e2e-carer\)/)).toBeVisible()
+    await change.getByRole('button', { name: 'Details anzeigen' }).click()
+    const title = change.getByRole('row', { name: /Titel/ })
+    await expect(title.getByRole('cell', { name: 'Auszeit am See' })).toBeVisible()
+    await expect(title.getByRole('cell', { name: 'Auszeit in den Bergen' })).toBeVisible()
+    await page.getByRole('button', { name: 'Familienkonten' }).click()
     await member.getByRole('button', { name: 'Neue Einladung' }).click()
     await expect(invitation.getByLabel('Einladungslink')).not.toHaveValue(link)
     await invitation.getByRole('button', { name: 'Schliessen' }).click()
@@ -80,6 +97,7 @@ test('admin creates and replaces an invitation, sees the family session and revo
     page.once('dialog', (confirmation) => confirmation.accept())
     await member.getByRole('button', { name: 'Zugriff widerrufen' }).click()
     await expect(member.getByText('Keine aktiven Sitzungen')).toBeVisible()
+    await expect(member.locator('time')).toHaveCount(1)
     await family.reload()
     await expect(
       family.getByText('Zum Anmelden', { exact: false }),

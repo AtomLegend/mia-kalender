@@ -65,3 +65,42 @@
   height: auto;
   margin-inline: auto;
 }
+
+.admin-section-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  padding-top: 1rem;
+}
+
+.admin-section-nav button[aria-pressed='true'] {
+  font-weight: 700;
+  text-decoration: underline;
+}
+
+.history-entry {
+  margin-block: 1rem;
+  overflow-wrap: anywhere;
+}
+
+.history-diff {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-block: 1rem;
+  text-align: left;
+}
+
+.history-diff th,
+.history-diff td {
+  border-bottom: 1px solid currentColor;
+  padding: .4rem;
+  vertical-align: top;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.history-values dd {
+  margin: 0 0 .5rem;
+  white-space: pre-wrap;
+}

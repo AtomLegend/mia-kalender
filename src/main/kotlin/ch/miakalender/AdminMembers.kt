@@ -16,7 +16,13 @@ import java.time.Clock
 import java.time.Instant
 import java.time.OffsetDateTime
 
-data class AdminMember(val id: String, val displayName: String, val caregiver: Boolean, val expiresAt: List<Instant>)
+data class AdminFamilySession(val expiresAt: Instant, val deviceLabel: String?, val lastSeen: OffsetDateTime?)
+data class AdminMember(
+    val id: String, val displayName: String, val caregiver: Boolean,
+    val sessions: List<AdminFamilySession>, val lastSeen: OffsetDateTime?,
+) {
+    val expiresAt: List<Instant> get() = sessions.map { it.expiresAt }
+}
 data class AdminMemberList(val serverNow: Instant, val members: List<AdminMember>)
 data class AdminInvitation(val accountId: String, val url: String, val expiresAt: OffsetDateTime, val qrRows: List<String>)
 
@@ -26,15 +32,18 @@ class AdminMembers(
     private val accounts: Accounts,
     private val sessions: FindByIndexNameSessionRepository<out Session>,
     private val links: InvitationLinks,
+    private val activity: FamilyActivity,
     private val clock: Clock
 ) {
     private val log = LoggerFactory.getLogger(javaClass)
 
     fun list(): AdminMemberList {
         val now = clock.instant()
+        val devices = activity.devices()
+        val lastSeen = activity.accountTimestamps()
         return AdminMemberList(now, accounts.members().map { member ->
             val accessVersion = accounts.accessVersion(member.id)
-            val expiry = sessions.findByPrincipalName(member.id).values.mapNotNull { session ->
+            val active = sessions.findByPrincipalName(member.id).values.mapNotNull { session ->
                 val context = session.getAttribute<SecurityContext>(
                     HttpSessionSecurityContextRepository.SPRING_SECURITY_CONTEXT_KEY
                 )
@@ -43,9 +52,12 @@ class AdminMembers(
                 if (principal.id != member.id || principal.version != accessVersion) return@mapNotNull null
                 val absolute = Instant.ofEpochMilli(loginTime).plus(sessionLifetime)
                 val idle = session.lastAccessedTime.plus(session.maxInactiveInterval)
-                minOf(absolute, idle).takeIf { it.isAfter(now) }
-            }.sorted()
-            AdminMember(member.id, member.displayName, member.caregiver, expiry)
+                val expiration = minOf(absolute, idle)
+                if (!expiration.isAfter(now)) return@mapNotNull null
+                val device = devices[session.id]
+                AdminFamilySession(expiration, device?.deviceLabel, device?.lastSeen)
+            }.sortedBy { it.expiresAt }
+            AdminMember(member.id, member.displayName, member.caregiver, active, lastSeen[member.id])
         })
     }
 

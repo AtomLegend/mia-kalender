@@ -45,7 +45,7 @@ class ApplicationIntegrationTest {
 
     @BeforeEach
     fun reset() {
-        jdbc.sql("TRUNCATE family_member, spring_session, care_shift, admin_account, admin_login_limit CASCADE").update()
+        jdbc.sql("TRUNCATE family_member, spring_session, care_shift, admin_account, admin_login_limit, calendar_history CASCADE").update()
         jdbc.sql("UPDATE schedule_revision SET revision = 0").update()
         accounts.create("parent", "Parent", false)
         accounts.create("oma", "Oma", true)
@@ -109,33 +109,48 @@ class ApplicationIntegrationTest {
     @Test
     fun `future edits split the series and preserve earlier and retained exceptions`() {
         val initial = ShiftInput(details("2026-12-01T09:00", "2026-12-01T12:00", "oma", "other-opa"), true)
-        schedule.change(ShiftChange(0, initial))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(0, initial))
         val id = schedule.view(date("2026-12-01"), date("2027-01-01")).occurrences.first().shiftId
+        val sameOccurrence = ShiftInput(initial.details.copy(
+            start = initial.details.start.plusWeeks(1), end = initial.details.end.plusWeeks(1)))
+        assertEquals(1L, schedule.change(FamilyPrincipal("parent", 0),
+            ShiftChange(1, sameOccurrence, id, date("2026-12-08"))))
+        assertEquals(1L, schedule.change(FamilyPrincipal("parent", 0),
+            ShiftChange(1, sameOccurrence.copy(weekly = true), id, date("2026-12-08"), Scope.FUTURE)))
+        assertEquals(0, jdbc.sql("SELECT count(*) FROM shift_exception").query(Int::class.javaObjectType).single())
+        assertEquals(1, jdbc.sql("SELECT count(*) FROM care_shift").query(Int::class.javaObjectType).single())
+        assertEquals(1, jdbc.sql("SELECT count(*) FROM calendar_history").query(Int::class.javaObjectType).single())
         val changed = ShiftInput(details("2026-12-15T11:00", "2026-12-15T12:00", "opa"))
-        schedule.change(ShiftChange(1, changed, id, date("2026-12-15")))
-        schedule.change(ShiftChange(2, shiftId = id, slot = date("2026-12-22")))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(1, changed, id, date("2026-12-15")))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(2, shiftId = id, slot = date("2026-12-22")))
         val newer = ShiftInput(details("2026-12-08T10:00", "2026-12-08T12:00", "other-oma"), true, date("2026-12-24"))
-        schedule.change(ShiftChange(3, newer, id, date("2026-12-08"), Scope.FUTURE))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(3, newer, id, date("2026-12-08"), Scope.FUTURE))
         val actual = schedule.view(date("2026-12-01"), date("2027-01-01")).occurrences
         assertEquals(listOf(date("2026-12-01"), date("2026-12-08"), date("2026-12-15")), actual.map { it.slot })
         assertEquals(listOf("oma", "other-opa"), actual[0].details.caregiverIds)
         assertEquals(listOf("other-oma"), actual[1].details.caregiverIds)
         assertEquals(listOf("opa"), actual[2].details.caregiverIds)
-        schedule.change(ShiftChange(4, shiftId = actual[1].shiftId, slot = actual[1].slot, scope = Scope.FUTURE))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(4, shiftId = actual[1].shiftId, slot = actual[1].slot, scope = Scope.FUTURE))
         assertEquals(listOf(id), schedule.view(date("2026-12-01"), date("2027-01-01")).occurrences.map { it.shiftId })
+        val history = mapper.readTree(jdbc.sql("""
+            SELECT changes::text FROM calendar_history WHERE scope = 'future' AND action = 'deleted'
+        """).query(String::class.java).single())
+        assertEquals("2026-12-15", history["related"][0]["slot"].stringValue())
+        assertEquals("2026-12-15T11:00", history["related"][0]["before"]["start"].stringValue())
+        assertTrue(history["related"][0]["after"].isNull)
     }
 
     @Test
     fun `creation warns on overlap and revision rejects stale confirmation`() {
         val shift = ShiftInput(details("2026-12-01T09:00", "2026-12-01T12:00", "oma"))
-        schedule.change(ShiftChange(0, shift))
-        val overlaps = assertThrows(OverlapConfirmation::class.java) { schedule.change(ShiftChange(1, shift)) }
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(0, shift))
+        val overlaps = assertThrows(OverlapConfirmation::class.java) { schedule.change(FamilyPrincipal("parent", 0), ShiftChange(1, shift)) }
         assertEquals(listOf("oma"), overlaps.overlaps.single().caregiverIds)
         assertEquals(1L, schedule.view(date("2026-12-01"), date("2026-12-02")).revision)
         assertThrows(ResponseStatusException::class.java) {
-            schedule.change(ShiftChange(0, shift, confirmOverlap = true))
+            schedule.change(FamilyPrincipal("parent", 0), ShiftChange(0, shift, confirmOverlap = true))
         }
-        schedule.change(ShiftChange(1, shift, confirmOverlap = true))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(1, shift, confirmOverlap = true))
         assertEquals(2, schedule.view(date("2026-12-01"), date("2026-12-02")).occurrences.size)
     }
 
@@ -145,13 +160,13 @@ class ApplicationIntegrationTest {
         val selected = date("2026-12-08")
         val until = date("2026-12-16")
         val original = ShiftInput(details("2026-12-01T09:00", "2026-12-01T12:00", "oma"), true)
-        schedule.change(ShiftChange(0, original))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(0, original))
         val id = schedule.view(start, until).occurrences.first().shiftId
 
         val override = ShiftInput(details("2026-12-08T12:00", "2026-12-08T14:00", "opa"))
-        schedule.change(ShiftChange(1, override, id, selected))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(1, override, id, selected))
         val replacement = ShiftInput(details("2026-12-08T10:00", "2026-12-08T13:00", "other-oma"), true)
-        schedule.change(ShiftChange(2, replacement, id, selected, Scope.FUTURE))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(2, replacement, id, selected, Scope.FUTURE))
 
         val shifts = schedule.view(start, until).occurrences
         assertEquals(listOf("oma", "other-oma", "other-oma"), shifts.map { it.details.caregiverIds.single() })
@@ -230,7 +245,7 @@ class ApplicationIntegrationTest {
 
         val start = "2027-03-28T09:00"
         val shift = ShiftInput(details(start, "2027-03-28T11:00", "oma"), weekly = true, intervalWeeks = 2)
-        schedule.change(ShiftChange(0, shift))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(0, shift))
         val due = Instant.parse("2027-03-27T17:00:00Z")
         val calls = mutableListOf<String>()
         var response = 503
@@ -250,17 +265,17 @@ class ApplicationIntegrationTest {
         assertEquals(listOf("reminder", "reminder"), calls)
 
         val occurrence = schedule.view(date("2027-03-28"), date("2027-03-29")).occurrences.single()
-        schedule.change(ShiftChange(1, shiftId = occurrence.shiftId, slot = occurrence.slot))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(1, shiftId = occurrence.shiftId, slot = occurrence.slot))
         tick(due.plusSeconds(300))
         tick(due.plusSeconds(360))
         assertEquals(listOf("reminder", "reminder", "change"), calls)
 
         val standalone = ShiftInput(details("2027-03-28T12:00", "2027-03-28T14:00", "oma"))
-        schedule.change(ShiftChange(2, standalone))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(2, standalone))
         tick(due.plusSeconds(420))
         val original = schedule.view(date("2027-03-28"), date("2027-03-29")).occurrences.single()
         val farAway = ShiftInput(details("2027-05-28T12:00", "2027-05-28T14:00", "oma"))
-        schedule.change(ShiftChange(3, farAway, original.shiftId, original.slot))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(3, farAway, original.shiftId, original.slot))
         response = 400
         tick(due.plusSeconds(480))
         tick(due.plusSeconds(780))
@@ -313,28 +328,28 @@ class ApplicationIntegrationTest {
         val until = date("2027-03-01")
         val initial = ShiftInput(details("2026-12-01T09:00", "2026-12-01T12:00", "oma"),
             weekly = true, intervalWeeks = 2)
-        schedule.change(ShiftChange(0, initial))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(0, initial))
         val id = schedule.view(start, until).occurrences.first().shiftId
         val override = ShiftInput(details("2026-12-15T10:00", "2026-12-15T12:00", "opa"))
-        schedule.change(ShiftChange(1, override, id, date("2026-12-15")))
-        schedule.change(ShiftChange(2, shiftId = id, slot = date("2026-12-29")))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(1, override, id, date("2026-12-15")))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(2, shiftId = id, slot = date("2026-12-29")))
         val laterOverride = ShiftInput(details("2027-01-26T10:00", "2027-01-26T12:00", "opa"))
-        schedule.change(ShiftChange(3, laterOverride, id, date("2027-01-26")))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(3, laterOverride, id, date("2027-01-26")))
 
         val selected = date("2027-01-12")
         val replacement = ShiftInput(details("2027-01-12T11:00", "2027-01-12T13:00", "other-oma"),
             weekly = true, lastDate = date("2027-02-09"))
         assertThrows(ResponseStatusException::class.java) {
-            schedule.change(ShiftChange(4, replacement.copy(intervalWeeks = 1), id, selected, Scope.FUTURE))
+            schedule.change(FamilyPrincipal("parent", 0), ShiftChange(4, replacement.copy(intervalWeeks = 1), id, selected, Scope.FUTURE))
         }
-        schedule.change(ShiftChange(4, replacement, id, selected, Scope.FUTURE))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(4, replacement, id, selected, Scope.FUTURE))
         val shifts = schedule.view(start, until).occurrences
         assertEquals(listOf(start, date("2026-12-15"), selected, date("2027-01-26"), date("2027-02-09")),
             shifts.map { it.slot })
         assertEquals(listOf("oma", "opa", "other-oma", "opa", "other-oma"), shifts.map { it.details.caregiverIds.single() })
         assertTrue(shifts.all { it.intervalWeeks == 2 })
 
-        schedule.change(ShiftChange(5, shiftId = shifts.last().shiftId, slot = shifts.last().slot, scope = Scope.FUTURE))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(5, shiftId = shifts.last().shiftId, slot = shifts.last().slot, scope = Scope.FUTURE))
         assertEquals(shifts.dropLast(1).map { it.slot }, schedule.view(start, until).occurrences.map { it.slot })
     }
 
@@ -342,13 +357,13 @@ class ApplicationIntegrationTest {
     fun `two-week overlap warnings use actual occurrences and the 12-week window`() {
         for ((index, day) in listOf("2026-12-08", "2026-12-15", "2027-02-23").withIndex()) {
             val oneOff = ShiftInput(details("${day}T10:00", "${day}T11:00", "oma"))
-            schedule.change(ShiftChange(index.toLong(), oneOff))
+            schedule.change(FamilyPrincipal("parent", 0), ShiftChange(index.toLong(), oneOff))
         }
         val twoWeeks = ShiftInput(details("2026-12-01T09:00", "2026-12-01T12:00", "oma"),
             weekly = true, intervalWeeks = 2)
-        val warning = assertThrows(OverlapConfirmation::class.java) { schedule.change(ShiftChange(3, twoWeeks)) }
+        val warning = assertThrows(OverlapConfirmation::class.java) { schedule.change(FamilyPrincipal("parent", 0), ShiftChange(3, twoWeeks)) }
         assertEquals(time("2026-12-15T09:00"), warning.overlaps.single().startsAt)
-        assertEquals(4L, schedule.change(ShiftChange(3, twoWeeks, confirmOverlap = true)))
+        assertEquals(4L, schedule.change(FamilyPrincipal("parent", 0), ShiftChange(3, twoWeeks, confirmOverlap = true)))
     }
 
     @Test
@@ -414,13 +429,13 @@ class ApplicationIntegrationTest {
         assertEquals(200, oma.post("/api/auth/invite", mapOf("token" to accounts.invite("oma").token)).statusCode())
         val endpoint = "/api/schedule/vacations"
         // Ending exactly at midnight does not conflict with the following day.
-        schedule.change(ShiftChange(0, ShiftInput(details("2027-01-09T20:00", "2027-01-10T00:00", "oma"))))
-        schedule.change(ShiftChange(1, ShiftInput(details("2027-01-09T22:00", "2027-01-10T01:00", "oma")), confirmOverlap = true))
-        schedule.change(ShiftChange(2, ShiftInput(details("2026-12-27T09:00", "2026-12-27T11:00", "oma"),
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(0, ShiftInput(details("2027-01-09T20:00", "2027-01-10T00:00", "oma"))))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(1, ShiftInput(details("2027-01-09T22:00", "2027-01-10T01:00", "oma")), confirmOverlap = true))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(2, ShiftInput(details("2026-12-27T09:00", "2026-12-27T11:00", "oma"),
             weekly = true, intervalWeeks = 2)))
         val series = schedule.view(date("2026-12-27"), date("2026-12-28")).occurrences.single()
-        schedule.change(ShiftChange(3, shiftId = series.shiftId, slot = date("2027-01-10")))
-        schedule.change(ShiftChange(4, ShiftInput(details("2027-01-10T14:00", "2027-01-10T16:00", "oma")),
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(3, shiftId = series.shiftId, slot = date("2027-01-10")))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(4, ShiftInput(details("2027-01-10T14:00", "2027-01-10T16:00", "oma")),
             series.shiftId, date("2027-01-24")))
 
         val vacation = VacationInput("Ferien", date("2027-01-10"), date("2027-01-10"))
@@ -433,7 +448,7 @@ class ApplicationIntegrationTest {
             warning["conflicts"].values().map { time(it["startsAt"].stringValue()) })
         assertTrue(schedule.view(date("2027-01-10"), date("2027-01-11")).vacations.isEmpty())
 
-        schedule.change(ShiftChange(5, ShiftInput(details("2027-01-10T17:00", "2027-01-10T18:00", "oma"))))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(5, ShiftInput(details("2027-01-10T17:00", "2027-01-10T18:00", "oma"))))
         val confirmed = draft.copy(confirmation = warning["confirmation"].stringValue())
         val stale = oma.post(endpoint, confirmed)
         assertEquals(409, stale.statusCode())
@@ -452,7 +467,7 @@ class ApplicationIntegrationTest {
     fun `vacation check reaches past the calendar response range`() {
         val oma = browser()
         assertEquals(200, oma.post("/api/auth/invite", mapOf("token" to accounts.invite("oma").token)).statusCode())
-        schedule.change(ShiftChange(0, ShiftInput(details("2027-06-01T09:00", "2027-06-01T11:00", "oma"))))
+        schedule.change(FamilyPrincipal("parent", 0), ShiftChange(0, ShiftInput(details("2027-06-01T09:00", "2027-06-01T11:00", "oma"))))
         val vacation = VacationInput("Ferien", date("2027-01-01"), date("2027-06-01"))
         val response = oma.post("/api/schedule/vacations", VacationChange(1, vacation))
         assertEquals(409, response.statusCode())
@@ -532,6 +547,101 @@ class ApplicationIntegrationTest {
         assertEquals(200, client.post("/api/admin/login", login).statusCode())
         jdbc.sql("UPDATE admin_session SET created_at = now() - interval '9 hours'").update()
         assertEquals(401, client.get("/api/admin/session").statusCode())
+    }
+
+    @Test
+    fun `calendar history records authorized changes and effective before and after values`() {
+        val path = "/api/admin/history"
+        val family = browser()
+        assertEquals(200, family.post("/api/auth/invite", mapOf("token" to accounts.invite("parent").token)).statusCode())
+        assertEquals(401, browser().get(path).statusCode())
+        assertEquals(401, family.get(path).statusCode())
+        admins.setPassword("operator", adminPassword)
+        val admin = browser()
+        assertEquals(200, admin.post("/api/admin/login", mapOf("username" to "operator", "password" to adminPassword)).statusCode())
+        val date = date("2026-12-01")
+        val input = ShiftInput(details("2026-12-01T09:00", "2026-12-01T12:00", "oma").copy(note = "Before"))
+        val commands = "/api/schedule/changes"
+        assertEquals(200, family.post(commands, ShiftChange(0, input)).statusCode())
+        val event = schedule.view(date, date.plusDays(1)).occurrences.single()
+        assertEquals(409, family.post(commands, ShiftChange(0, input, event.shiftId, date)).statusCode())
+        val unchanged = family.post(commands, ShiftChange(1, input, event.shiftId, date))
+        assertEquals(200, unchanged.statusCode())
+        assertEquals(1L, unchanged.json()["revision"].longValue())
+        assertEquals(200, family.post(commands, ShiftChange(1,
+            input.copy(details = input.details.copy(note = "<edited>")), event.shiftId, date)).statusCode())
+        assertEquals(200, family.post(commands, ShiftChange(2, shiftId = event.shiftId, slot = date)).statusCode())
+
+        val timeline = admin.get(path).json()["entries"].toList()
+        assertEquals(listOf("deleted", "edited", "added"), timeline.map { it["action"].stringValue() })
+        assertTrue(timeline.all { it["actorId"].stringValue() == "parent" && it["actorName"].stringValue() == "Parent" })
+        val editId = timeline[1]["id"].stringValue()
+        val edit = admin.get("$path/$editId").json()["event"]
+        assertEquals("Before", edit["before"]["note"].stringValue())
+        assertEquals("<edited>", edit["after"]["note"].stringValue())
+        val deleted = admin.get("$path/${timeline.first()["id"].stringValue()}").json()["event"]
+        assertEquals("<edited>", deleted["before"]["note"].stringValue())
+        assertTrue(deleted["after"].isNull)
+        assertEquals(401, family.get("$path/$editId").statusCode())
+    }
+
+    @Test
+    fun `activity accepts optional changing labels per active session and keeps account last seen`() {
+        val first = browser()
+        val second = browser()
+        for (client in listOf(first, second)) {
+            assertEquals(200, client.post("/api/auth/invite", mapOf("token" to accounts.invite("parent").token)).statusCode())
+        }
+        admins.setPassword("operator", adminPassword)
+        val admin = browser()
+        assertEquals(200, admin.post("/api/admin/login", mapOf("username" to "operator", "password" to adminPassword)).statusCode())
+        fun member() = admin.get("/api/admin/members").json()["members"].first { it["id"].stringValue() == "parent" }
+
+        assertTrue(member()["lastSeen"].isNull)
+        assertTrue(member()["sessions"].all { it["deviceLabel"].isNull && it["lastSeen"].isNull })
+        val path = "/api/auth/activity"
+        assertEquals(401, browser().post(path).statusCode())
+        assertEquals(403, first.post(path, mapOf("deviceLabel" to "iPhone"), csrf = false).statusCode())
+        assertEquals(204, first.post(path, mapOf("deviceLabel" to " iPhone ")).statusCode())
+        assertEquals(204, second.post(path, mapOf("deviceLabel" to "Samsung Galaxy S25")).statusCode())
+        assertEquals(204, second.post(path).statusCode())
+        assertEquals(204, first.post(path, mapOf("deviceLabel" to "x".repeat(90))).statusCode())
+        assertEquals(204, first.post(path, mapOf("deviceLabel" to true)).statusCode())
+        val initial = member()
+        assertEquals(setOf("iPhone", "Samsung Galaxy S25"), initial["sessions"]
+            .mapNotNull { it["deviceLabel"]?.takeIf(JsonNode::isString)?.stringValue() }.toSet(), initial.toString())
+        val firstSeen = member()["sessions"].first { it["deviceLabel"].stringValue() == "iPhone" }["lastSeen"].stringValue()
+        first.get("/api/auth/session")
+        assertEquals(firstSeen, member()["sessions"].first { it["deviceLabel"].stringValue() == "iPhone" }["lastSeen"].stringValue())
+        assertEquals(204, first.post(path, mapOf("deviceLabel" to "iPhone 14")).statusCode())
+        val updated = member()
+        assertEquals(setOf("iPhone 14", "Samsung Galaxy S25"), updated["sessions"].toList()
+            .map { it["deviceLabel"].stringValue() }.toSet(), updated.toString())
+        val lastSeen = updated["lastSeen"].stringValue()
+        accounts.revoke("parent")
+        assertEquals(401, second.post(path).statusCode())
+        assertEquals(0, member()["sessions"].size())
+        assertEquals(lastSeen, member()["lastSeen"].stringValue())
+        assertEquals(0, jdbc.sql("SELECT count(*) FROM family_session_activity").query(Int::class.javaObjectType).single())
+    }
+
+    @Test
+    fun `history paginates without repeats when timestamps are the same`() {
+        jdbc.sql("""
+            INSERT INTO calendar_history (id, changed_at, actor_id, actor_name, event_id, event_type,
+                action, scope, event_date, changes)
+            SELECT gen_random_uuid(), now(), 'parent', 'Parent', gen_random_uuid(), 'shift', 'added',
+                'event', current_date, '{}'::jsonb FROM generate_series(1, 28)
+        """).update()
+        admins.setPassword("operator", adminPassword)
+        val admin = browser()
+        assertEquals(200, admin.post("/api/admin/login", mapOf("username" to "operator", "password" to adminPassword)).statusCode())
+        val first = admin.get("/api/admin/history").json()
+        val second = admin.get("/api/admin/history?before=" + first["next"].stringValue()).json()
+        assertEquals(25, first["entries"].size())
+        assertEquals(3, second["entries"].size())
+        assertTrue(second["next"].isNull)
+        assertEquals(28, (first["entries"].toList() + second["entries"].toList()).map { it["id"].stringValue() }.toSet().size)
     }
 
     private val adminPassword = "test-password-long-enough"

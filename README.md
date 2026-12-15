@@ -112,3 +112,9 @@ GitHub CI builds and browser-tests the image and publishes passing `main` builds
 See [Monitoring.md](Monitoring.md) for Grafana Cloud setup, request inspection, alerts, and a local OpenTelemetry lab.
 
 Daily encrypted database backups, the weekly backup email, and admin restore are documented in the [deployment runbook](deploy/README.md#daily-backups-and-weekly-email).
+
+## Calendar history and device activity
+
+In the admin console, open **Kalenderverlauf** to see who changed a shift or vacation and when. Open an entry to compare the old and new values. Recurring shifts show whether the change applied to a single date or to that and all following dates. The history starts when this feature is deployed, and compatible database backups include it.
+
+Under **Familienkonten**, each active session lists its device label, last calendar activity, and expiry. Older sessions fill in their details when they return to the calendar. Some browsers provide a model such as Samsung Galaxy S25, while others provide a family such as iPhone. An idle tab does not update its last-seen time.
