@@ -1,6 +1,11 @@
 name: Deploy to family server
 on:
   workflow_dispatch:
+    inputs:
+      backup_restore_mode:
+        description: Enable backup import for a fresh installation
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,6 +33,8 @@ jobs:
           DEPLOY_USER: ${{ vars.DEPLOY_USER || 'kalender-deploy' }}
           DEPLOY_KEY: ${{ secrets.DEPLOY_KEY }}
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          BACKUP_SETUP: ${{ secrets.BACKUP_SETUP }}
+          BACKUP_RESTORE_MODE: ${{ inputs.backup_restore_mode }}
         run: |
           set -euo pipefail
 
@@ -65,6 +72,24 @@ jobs:
             configuration_error "GHCR returned an invalid image digest for commit $GITHUB_SHA."
             exit 1
           fi
+          install_backup=false
+          if [[ -n "$BACKUP_SETUP" ]]; then
+            python3 deploy/backup/settings.py | \
+              ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+              -o "UserKnownHostsFile=$RUNNER_TEMP/mia_known_hosts" -i "$RUNNER_TEMP/mia_deploy_key" \
+              "$DEPLOY_USER@$DEPLOY_HOST" 'set -eu
+              umask 077
+              cd /opt/mia-kalender/deploy
+              temporary=$(mktemp .backup.XXXXXXXX)
+              trap "rm -f -- $temporary" EXIT
+              cat > "$temporary"
+              if [ "$(wc -l < "$temporary")" -ne 7 ]; then exit 1; fi
+              mv -fT -- "$temporary" .backup.pending.env'
+            install_backup=true
+          elif [[ "$BACKUP_RESTORE_MODE" == true ]]; then
+            configuration_error 'Configure BACKUP_SETUP before enabling backup restore mode.'
+            exit 1
+          fi
           install_and_deploy=$(cat <<'REMOTE'
           set -euo pipefail
           umask 077
@@ -77,11 +102,16 @@ jobs:
           cleanup() {
             rm -f -- "$staging/release.sh" "$staging/compose.yaml"
             rm -f -- "$staging/previous-release.sh" "$staging/previous-compose.yaml"
-            rm -rf -- "$staging/monitoring"
+            rm -rf -- "$staging/monitoring" "$staging/backup"
+            rm -f -- "$staging/previous-backup.env"
+            if [[ "$install_backup" == true ]]; then rm -f -- .backup.pending.env; fi
             rmdir -- "$staging"
           }
+          install_backup=$2
           trap cleanup EXIT
-          tar -xf - -C "$staging" -- release.sh compose.yaml monitoring
+          tar -xf - -C "$staging" -- release.sh compose.yaml \
+            monitoring/compose.yaml monitoring/config.alloy monitoring/install-caddy.sh monitoring/caddy-monitoring.caddy \
+            backup/restore-entrypoint.sh backup/restore-init.sh
           bash -n "$staging/release.sh"
           test -s "$staging/compose.yaml"
           chmod 0755 "$staging/release.sh"
@@ -90,14 +120,21 @@ jobs:
             flock -n 9
             if [[ -f compose.yaml ]]; then cp -p -- compose.yaml "$staging/previous-compose.yaml"; fi
             if [[ -f release.sh ]]; then cp -p -- release.sh "$staging/previous-release.sh"; fi
-            mkdir -p monitoring
+            if [[ "$install_backup" == true ]]; then
+              if [[ -f .backup.env ]]; then cp -p -- .backup.env "$staging/previous-backup.env"; fi
+              mv -fT -- .backup.pending.env .backup.env
+            fi
+            mkdir -p monitoring backup
             for file in compose.yaml config.alloy install-caddy.sh caddy-monitoring.caddy; do
               mv -fT -- "$staging/monitoring/$file" "monitoring/$file"
             done
+            mv -fT -- "$staging/backup/restore-entrypoint.sh" "$staging/backup/restore-init.sh" backup/
             mv -fT -- "$staging/compose.yaml" compose.yaml
             mv -fT -- "$staging/release.sh" release.sh
           ) 9>.deploy.lock
-          if PREVIOUS_COMPOSE_FILE="$staging/previous-compose.yaml" ./release.sh deploy "$@"; then
+          previous_backup=""
+          if [[ "$install_backup" == true ]]; then previous_backup="$staging/previous-backup.env"; fi
+          if PREVIOUS_COMPOSE_FILE="$staging/previous-compose.yaml" PREVIOUS_BACKUP_FILE="$previous_backup" ./release.sh deploy "$1"; then
             exit 0
           else
             status=$?
@@ -109,6 +146,13 @@ jobs:
               if [[ -f "$staging/previous-release.sh" ]]; then
                 mv -fT -- "$staging/previous-release.sh" release.sh
               fi
+              if [[ "$install_backup" == true ]]; then
+                if [[ -f "$staging/previous-backup.env" ]]; then
+                  mv -fT -- "$staging/previous-backup.env" .backup.env
+                else
+                  rm -f -- .backup.env
+                fi
+              fi
             ) 9>.deploy.lock
             exit "$status"
           fi
@@ -116,7 +160,8 @@ jobs:
           )
 
           tar -C deploy -cf - release.sh compose.yaml monitoring/compose.yaml monitoring/config.alloy \
-            monitoring/install-caddy.sh monitoring/caddy-monitoring.caddy | \
+            monitoring/install-caddy.sh monitoring/caddy-monitoring.caddy \
+            backup/restore-entrypoint.sh backup/restore-init.sh | \
             ssh -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
             -o "UserKnownHostsFile=$RUNNER_TEMP/mia_known_hosts" -i "$RUNNER_TEMP/mia_deploy_key" \
-            "$DEPLOY_USER@$DEPLOY_HOST" "bash -c '$install_and_deploy' -- '$image@$digest'"
+            "$DEPLOY_USER@$DEPLOY_HOST" "bash -c '$install_and_deploy' -- '$image@$digest' '$install_backup'"

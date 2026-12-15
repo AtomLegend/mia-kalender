@@ -1,5 +1,6 @@
 """Verify telemetry and an upstream outage in the disposable local Compose lab."""
 import json
+import os
 import re
 import secrets
 import subprocess
@@ -103,6 +104,16 @@ def main():
     assert "Web Push" in json.dumps(trace), "Push span missing"
     for metric in ("jvm_memory_used_bytes", "hikaricp_connections_active", "hikaricp_connections_idle"):
         wait_for(lambda: query("prometheus", "/api/v1/query", query=metric)["data"]["result"], metric)
+
+    if os.environ.get("MIA_BACKUP_KEY"):
+        def backup_finished():
+            results = query("loki", "/loki/api/v1/query_range",
+                            query='{service_name="mia-backups"} |= "job=backup" |= "action=finished status=success"')
+            return results["data"]["result"]
+
+        wait_for(backup_finished, "completed backup event")
+        wait_for(lambda: query("prometheus", "/api/v1/query", query="mia_backup_last_success_epoch > 0")["data"]["result"],
+                 "successful backup metric")
 
     subprocess.run(COMPOSE + ["stop", "app"], check=True)
     try:

@@ -58,8 +58,8 @@ class ProvisionTests(unittest.TestCase):
         provision.provision_grafana(api, "one@example.test")
         mutations.clear()
         provision.provision_grafana(api, "two@example.test")
-        self.assertEqual(len(mutations), 6)
-        self.assertEqual([method for method, _ in mutations].count("PUT"), 5)
+        self.assertEqual(len(mutations), 8)
+        self.assertEqual([method for method, _ in mutations].count("PUT"), 7)
         self.assertEqual(resources["/api/v1/provisioning/contact-points/mia-monitor-email"]["settings"],
                          {"addresses": "two@example.test"})
 

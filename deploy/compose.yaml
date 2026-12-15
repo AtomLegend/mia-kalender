@@ -20,6 +20,20 @@ services:
       OTEL_METRICS_EXEMPLAR_FILTER: always_off
       OTEL_INSTRUMENTATION_MICROMETER_ENABLED: "true"
       OTEL_INSTRUMENTATION_HTTP_SERVER_CAPTURE_REQUEST_HEADERS: X-Mia-Request-Id
+      MIA_BACKUP_TIME: ${MIA_BACKUP_TIME:-03:00}
+      MIA_BACKUP_KEY: ${MIA_BACKUP_KEY:-}
+      MIA_BACKUP_MAIL_TOKEN: ${MIA_BACKUP_MAIL_TOKEN:-}
+      MIA_BACKUP_MAIL_FROM: ${MIA_BACKUP_MAIL_FROM:-}
+      MIA_BACKUP_MAIL_MAX_BYTES: ${MIA_BACKUP_MAIL_MAX_BYTES:-15728640}
+      MIA_BACKUP_MAIL_TO: ${MIA_BACKUP_MAIL_TO:-}
+      MIA_RESTORE_MODE: ${MIA_RESTORE_MODE:-false}
+      MIA_RESTORE_PASSWORD: ${MIA_RESTORE_PASSWORD:-}
+    tmpfs:
+      - /tmp:size=96m,mode=1777
+    volumes:
+      - backup-data:/var/lib/mia-backups
+      - backup-events:/var/log/mia-backup
+    networks: [default, backup-recovery]
     depends_on:
       db:
         condition: service_healthy
@@ -37,5 +51,27 @@ services:
       interval: 3s
       timeout: 3s
       retries: 15
+  backup-restore:
+    image: postgres:17
+    profiles: [restore]
+    entrypoint: [bash, /opt/mia-restore-entrypoint.sh]
+    environment:
+      MIA_RESTORE_PASSWORD: ${MIA_RESTORE_PASSWORD:-}
+    volumes:
+      - ./backup/restore-entrypoint.sh:/opt/mia-restore-entrypoint.sh:ro
+      - ./backup/restore-init.sh:/docker-entrypoint-initdb.d/10-mia-restore.sh:ro
+    tmpfs:
+      - /var/lib/postgresql/data:size=256m
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "mia_restore", "-d", "mia_restore"]
+      interval: 3s
+      timeout: 3s
+      retries: 15
+    networks: [backup-recovery]
+networks:
+  backup-recovery:
+    internal: true
 volumes:
+  backup-data:
+  backup-events:
   pgdata:

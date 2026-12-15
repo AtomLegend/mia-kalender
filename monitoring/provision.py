@@ -189,6 +189,23 @@ def provision_grafana(api, email):
         'min by (job) (probe_ssl_earliest_cert_expiry{job=~"mia-(www-home|www-health|bare-health)"}) - time()',
         7 * 86400, prometheus, "OK", "5m", "Check public TLS certificate renewal for {{ $labels.job }}.",
     ))
+    for suffix, title, metric, grace in [
+        ("daily", "Daily database backup needs attention", "mia_backup", 3600),
+        ("mail", "Weekly database backup email needs attention", "mia_backup_mail", 4 * 3600),
+    ]:
+        enabled = "(max(mia_backup_enabled) == 1)"
+        failed = f"(max({metric}_failed) > bool 0)"
+        due = f"(time() - max({metric}_expected_epoch) > bool {grace})"
+        missing = f"(max({metric}_expected_epoch) - max({metric}_last_success_epoch) > bool 0)"
+        query = (
+            f"((1 - clamp_max({failed} + {due} * {missing}, 1)) and on() {enabled})"
+            f" or (vector(0) and on() {enabled})"
+            " or ((vector(0) and on() (max(max_over_time(mia_backup_enabled[48h])) == 1))"
+            " unless on() max(mia_backup_enabled)) or vector(1)"
+        )
+        rules.append(alert_rule(
+            f"mia-backup-{suffix}", title, query, 1, prometheus, "OK", "2m", title,
+        ))
     for rule in rules:
         path = f"{rule_path}/{rule['uid']}"
         if api("GET", path, missing_ok=True) is not None:
@@ -208,17 +225,20 @@ def draw_dashboard(api, prometheus, loki):
         ("Database pool connections", 'hikaricp_connections_active or hikaricp_connections_idle', "short"),
         ("JVM thread count", 'sum(jvm_thread_count)', "short"),
         ("Incoming HTTP requests", '{service_name="mia-caddy"}', ""),
+        ("Backup and weekly email job history", '{service_name="mia-backups"} | logfmt', ""),
     ]
     dashboard = []
     for index, (title, expr, unit) in enumerate(panels):
-        logs = index == len(panels) - 1
+        logs = not unit
         datasource = loki if logs else prometheus
         dashboard.append({
             "id": index + 1, "title": title, "type": "logs" if logs else "timeseries",
             "datasource": datasource,
             "targets": [{"refId": "A", "expr": expr, "datasource": datasource}],
             "fieldConfig": {"defaults": {"unit": unit}, "overrides": []},
-            "gridPos": {"x": 12 * (index % 2), "y": 8 * (index // 2), "w": 24 if logs else 12, "h": 8},
+            "gridPos": {"x": 0 if logs else 12 * (index % 2),
+                        "y": 32 + 8 * (index - 8) if logs else 8 * (index // 2),
+                        "w": 24 if logs else 12, "h": 8},
         })
     api("POST", "/api/dashboards/db", {
         "folderUid": FOLDER, "overwrite": True,

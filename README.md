@@ -110,3 +110,5 @@ GitHub CI builds and browser-tests the image and publishes passing `main` builds
 ## Monitoring
 
 See [Monitoring.md](Monitoring.md) for Grafana Cloud setup, request inspection, alerts, and a local OpenTelemetry lab.
+
+Daily encrypted database backups, the weekly backup email, and admin restore are documented in the [deployment runbook](deploy/README.md#daily-backups-and-weekly-email).

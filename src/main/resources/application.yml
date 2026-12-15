@@ -8,6 +8,15 @@ spring:
     timeout: 15m
     jdbc:
       initialize-schema: never
+  servlet:
+    multipart:
+      max-file-size: 24MB
+      max-request-size: 25MB
+      resolve-lazily: true
+  task:
+    scheduling:
+      pool:
+        size: 2
 server:
   forward-headers-strategy: ${FORWARD_HEADERS_STRATEGY:none}
   servlet:

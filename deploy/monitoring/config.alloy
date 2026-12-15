@@ -19,7 +19,7 @@ otelcol.processor.filter "app" {
     spanevent = ["true"]
   }
   metrics {
-    metric = [`not IsMatch(name, "^(jvm[.]memory[.]used|jvm[.]cpu[.]recent_utilization|jvm[.]thread[.]count|http[.]server[.]request[.]duration|db[.]client[.]connection[.]count|hikaricp[.]connections[.](active|idle))$")`]
+    metric = [`not IsMatch(name, "^(jvm[.]memory[.]used|jvm[.]cpu[.]recent_utilization|jvm[.]thread[.]count|http[.]server[.]request[.]duration|db[.]client[.]connection[.]count|hikaricp[.]connections[.](active|idle)|mia[.]backup[.](enabled|failed|expected[.]epoch|last[.]success[.]epoch|mail[.](failed|expected[.]epoch|last[.]success[.]epoch)))$")`]
   }
   output {
     traces  = [otelcol.processor.transform.app.input]
@@ -149,6 +149,46 @@ otelcol.processor.transform "caddy" {
     statements = [
       "keep_keys(attributes, [])",
       `set(attributes["service.name"], "mia-caddy")`,
+    ]
+  }
+  log_statements {
+    context = "log"
+    statements = ["keep_keys(attributes, [])"]
+  }
+  output {
+    logs = [otelcol.processor.batch.safe.input]
+  }
+}
+
+loki.source.file "backups" {
+  targets = [{"__path__" = "/var/log/mia-backup/[b]ackup.log", "job" = "mia-backups"}]
+  file_match {
+    enabled = true
+    sync_period = "5s"
+  }
+  forward_to = [loki.process.backups.receiver]
+}
+
+loki.process "backups" {
+  stage.match {
+    selector = `{job="mia-backups"} !~ "^time=[0-9TZ:.-]+ job=(backup|mail) date=[0-9-]{10} action=(started|archive_created|pruned|accepted|finished) status=(running|success|failed|retry) duration_ms=[0-9]+ count=[0-9]+ code=(none|invalid_key|archive_too_large|dump_failed|retention_failed|operation_failed|mail_unavailable|mail_rejected|mail_unconfigured|attachment_too_large)$"`
+    action = "drop"
+  }
+  forward_to = [otelcol.receiver.loki.backups.receiver]
+}
+
+otelcol.receiver.loki "backups" {
+  output {
+    logs = [otelcol.processor.transform.backups.input]
+  }
+}
+
+otelcol.processor.transform "backups" {
+  log_statements {
+    context = "resource"
+    statements = [
+      "keep_keys(attributes, [])",
+      `set(attributes["service.name"], "mia-backups")`,
     ]
   }
   log_statements {

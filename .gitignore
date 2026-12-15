@@ -15,3 +15,6 @@ invite-*.png
 .DS_Store
 /deploy/monitoring/.ingest.*
 __pycache__/
+/deploy/.backup.*
+mia-recovery.key
+*.miab

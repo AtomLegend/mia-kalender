@@ -86,3 +86,85 @@ Use the image from the recovered release. Revoke previously issued invitations a
 ## Optional monitoring
 
 Follow [Monitoring.md](../Monitoring.md) to configure Grafana Cloud Free and enable filtered Caddy access logs. Normal app releases manage the Alloy collector once monitoring is configured.
+
+## Daily backups and weekly email
+
+Daily backups run at 03:00 Swiss time and are available under **Datenbanksicherungen** in the admin console. The app keeps seven Swiss calendar dates of daily backups in a private Docker volume and prunes older daily files after a successful backup. The weekly email contains the encrypted Sunday archive. Deployment snapshots are managed separately.
+
+### One-time setup
+
+Do this once on your Mac and in your browser. The calendar's normal deployment handles the server setup. Before step 4, the backup changes need to be on GitHub's `main` branch, with the **CI** run for those changes showing a green check.
+
+#### 1. Make and save your recovery key
+
+1. Start Docker on your Mac. If you use **Docker Desktop**, open it and wait for it to say Docker is running. If you use **Colima**, open Terminal, type `colima start`, and press **Return**.
+2. Open **Terminal**. Type `cd` followed by a space, drag the **mia-kalender** project folder from Finder into Terminal, and press **Return**.
+3. Paste the entire block below into Terminal and press **Return**. The first build can take a few minutes. Finder will then highlight the file **recovery.key**.
+
+   ```sh
+   (
+     umask 077
+     key_dir="$HOME/.mia-kalender-keys"
+     mkdir -p "$key_dir" || exit 1
+     if [ ! -e "$key_dir/recovery.key" ]; then
+       docker build -t mia-kalender:backup-tools . || exit 1
+       recovery_key="$(docker run --rm mia-kalender:backup-tools backup generate-key)" || exit 1
+       [ -n "$recovery_key" ] || exit 1
+       (set -C; printf '%s\n' "$recovery_key" > "$key_dir/recovery.key") || exit 1
+     fi
+     [ -s "$key_dir/recovery.key" ] && open -R "$key_dir/recovery.key"
+   )
+   ```
+
+4. Open **recovery.key** with **TextEdit**. It contains one long line that unlocks the backups. Save that line as a secure note in your password manager. You will also paste it into GitHub in step 3. Keep your copy separate from the backup emails, and reuse it if you rebuild the server.
+
+#### 2. Set up the sender in Resend
+
+1. Create a free Resend account. Open **Domains → Add domain**. Use a subdomain you control, such as `mail.werhuetetmia.ch`.
+2. Resend will show records to add to your domain's **DNS** settings. Open the site where you manage DNS for `werhuetetmia.ch`, find **DNS records** or **DNS settings**, and add the rows Resend displays. Copy the record type, name, and value for each row. Leave the existing website records in place.
+3. Return to Resend and click **Verify DNS Records**. Wait until the domain is marked **Verified**. If verification is pending, check the copied records and try again after the changes have had time to take effect.
+4. Open **API Keys → Create API Key**, name it `Mia Kalender backup`, choose **Sending access**, and select the verified domain if Resend offers a domain selector. Copy the key when Resend displays it. For the example domain above, your sending address will be `backups@mail.werhuetetmia.ch`. Your existing inbox is the receiving address. [Resend domain verification](https://resend.com/docs/dashboard/domains/introduction) · [Resend sending access](https://resend.com/changelog/new-api-key-permissions)
+
+#### 3. Save the settings in GitHub
+
+1. Open your Mia Kalender repository on GitHub. Go to **Settings → Environments → production**. In **Environment secrets**, click **Add secret**. If you previously saved `DEPLOY_KEY` under **Settings → Secrets and variables → Actions**, go there instead and choose **New repository secret**.
+2. Enter **BACKUP_SETUP** in the **Name** field.
+3. Paste the full block below into the **Secret** field. Replace the four example values, keeping the quotation marks and commas.
+
+   ```json
+   {
+     "key": "PASTE_THE_LINE_FROM_RECOVERY_KEY_HERE",
+     "mail_token": "PASTE_YOUR_RESEND_KEY_HERE",
+     "mail_from": "backups@mail.werhuetetmia.ch",
+     "mail_to": "your-email@example.com"
+   }
+   ```
+
+   Use the line from **recovery.key** for `key`, the key copied from Resend for `mail_token`, the address on your verified sending domain for `mail_from`, and your own inbox address for `mail_to`.
+4. Click **Add secret**. This saves the settings used by the deployment. [GitHub Actions secrets](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets)
+
+#### 4. Turn backups on and check them
+
+1. In your GitHub repository, open **Actions → Deploy to family server → Run workflow**. Select **main**, leave **Enable backup import for a fresh installation** unchecked, and click **Run workflow**. Wait for the green check.
+2. If Grafana is already connected, open **Actions → Set up monitoring → Run workflow** and run it on **main**. This adds the backup history and failure email rules. In Grafana, open the **Mia Kalender health** dashboard and look for **Backup and weekly email job history**. If Grafana still needs setup, follow [Monitoring.md](../Monitoring.md).
+3. Sign in at the calendar's **/admin** page. Look for **Datenbanksicherungen** and download the first backup to confirm it is available. If you deployed after 03:00 Swiss time, check again after a few minutes. If you deployed before 03:00, check after the job runs.
+4. After Sunday's backup, look for an email titled **Mia Kalender backup** with the date and a `.miab` attachment. Check your spam folder if it has been marked as junk. Keep **recovery.key** in your password manager for a future rebuild. [Running GitHub Actions workflows](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/manually-run-a-workflow)
+
+The email attachment limit defaults to 15 MiB before email encoding. If delivery fails, Grafana reports the failure and the backup remains available for download in the admin console.
+
+### Restore after a rebuild
+
+1. Deploy into a fresh database. Keep the same recovery bundle in `BACKUP_SETUP` and select **Enable backup import for a fresh installation** in the deployment workflow.
+2. Set the new installation's administrator password using [the admin setup](#set-up-the-administrator), then sign in at `/admin`.
+3. Open **Sicherung importieren**, select the `.miab` attachment or an archive from the admin download, re-enter the administrator password, and confirm. Use an app release with the same database migration version as the archive, then upgrade normally if needed. Check the family accounts, shifts, vacations, and reminder settings.
+4. Deploy again with restore mode cleared. Issue fresh invitations and have caregivers re-enable notifications on their devices.
+
+The browser import is for fresh installations. For command-line recovery, extract the archive into a private directory using a build of the backup-enabled image. Set `MIA_BACKUP_KEY` in your shell from your protected recovery bundle, then run:
+
+```sh
+docker run --rm --user "$(id -u):$(id -g)" -e MIA_BACKUP_KEY \
+  -v "$PWD:/recovery" mia-kalender:backup-tools \
+  backup extract /recovery/backup.miab /recovery/backup.dump
+```
+
+The extracted dump is plaintext. Use `pg_restore --list backup.dump` to inspect it and follow the database recovery steps above in a disposable database first. A full command-line restore brings back authentication and notification records from the backup. Apply the existing account recovery steps before exposing that database.

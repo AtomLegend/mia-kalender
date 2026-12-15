@@ -14,6 +14,10 @@ class Application {
 }
 
 fun main(args: Array<String>) {
+    if (args.firstOrNull() == "backup") {
+        backupCommand(args.drop(1))
+        return
+    }
     val app = SpringApplicationBuilder(Application::class.java)
     val command = args.firstOrNull()
     if (command == "accounts" || command == "admin") {

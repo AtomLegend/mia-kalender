@@ -13,3 +13,6 @@ deploy/.env.????????
 backups
 invite-*.png
 deploy/monitoring/.ingest.*
+deploy/.backup.*
+mia-recovery.key
+*.miab

@@ -10,6 +10,7 @@ services:
     volumes:
       - ./config.alloy:/etc/alloy/config.alloy:ro
       - /var/log/mia-kalender:/var/log/mia-kalender:ro
+      - backup-events:/var/log/mia-backup:ro
       - alloy-data:/var/lib/alloy
     networks: [app]
 networks:
@@ -17,4 +18,7 @@ networks:
     external: true
     name: mia-kalender_default
 volumes:
+  backup-events:
+    external: true
+    name: mia-kalender_backup-events
   alloy-data:

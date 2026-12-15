@@ -70,11 +70,26 @@ export function ReminderPreferences() {
     await navigator.serviceWorker.register('/reminders-sw.js')
     const ready = await navigator.serviceWorker.ready
     let subscription = await ready.pushManager.getSubscription()
+    const key = atob(settings.publicKey.replace(/-/g, '+').replace(/_/g, '/'))
+    const applicationServerKey = Uint8Array.from(key, (character) =>
+      character.charCodeAt(0),
+    )
+    const previousKey = subscription?.options.applicationServerKey
+    if (
+      subscription &&
+      previousKey &&
+      (previousKey.byteLength !== applicationServerKey.byteLength ||
+        new Uint8Array(previousKey).some(
+          (byte, index) => byte !== applicationServerKey[index],
+        ))
+    ) {
+      await subscription.unsubscribe()
+      subscription = null
+    }
     if (!subscription) {
-      const key = atob(settings.publicKey.replace(/-/g, '+').replace(/_/g, '/'))
       subscription = await ready.pushManager.subscribe({
         userVisibleOnly: true,
-        applicationServerKey: Uint8Array.from(key, (character) => character.charCodeAt(0)),
+        applicationServerKey,
       })
     }
     try {

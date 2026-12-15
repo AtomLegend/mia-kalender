@@ -10,6 +10,7 @@ services:
       OTEL_LOGS_EXPORTER: none
       OTEL_PROPAGATORS: none
       OTEL_METRICS_EXEMPLAR_FILTER: always_off
+      OTEL_METRIC_EXPORT_INTERVAL: "10000"
       OTEL_INSTRUMENTATION_MICROMETER_ENABLED: "true"
       OTEL_INSTRUMENTATION_HTTP_SERVER_CAPTURE_REQUEST_HEADERS: X-Mia-Request-Id
   caddy:
@@ -30,6 +31,7 @@ services:
     volumes:
       - ./deploy/monitoring/config.alloy:/etc/alloy/config.alloy:ro
       - access-logs:/var/log/mia-kalender:ro
+      - backup-events:/var/log/mia-backup:ro
       - alloy-data:/var/lib/alloy
   grafana:
     image: grafana/otel-lgtm:0.43.0

@@ -6,6 +6,7 @@ import {
   type AdminMemberList,
 } from './api'
 import './admin.css'
+import { AdminBackups } from './admin-backups'
 
 const timestamp = new Intl.DateTimeFormat('de-CH', {
   dateStyle: 'medium',
@@ -128,7 +129,10 @@ export function AdminApp() {
         </p>
       )}
       {username ? (
-        <MemberManagement onExpired={expired} />
+        <>
+          <MemberManagement onExpired={expired} />
+          <AdminBackups onExpired={expired} />
+        </>
       ) : (
         <main className="shell sign-in">
           <section className="signin-card">

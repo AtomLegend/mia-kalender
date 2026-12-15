@@ -57,12 +57,19 @@ jobs:
           npm --prefix frontend run e2e
       - name: Monitoring provisioning tests
         run: python3 -m unittest discover -s monitoring -v
+      - name: Recover an encrypted database backup
+        env:
+          MIA_BACKUP_BROWSER: '1'
+        run: python3 monitoring/backup_smoke.py
       - name: Monitoring privacy and recovery smoke test
         env:
           DB_PASSWORD: disposable-monitoring-lab
+          MIA_BACKUP_TIME: '00:00'
         run: |
           lab=(docker compose -p mia-monitoring-lab -f compose.yaml -f compose.monitoring.yaml)
           trap '"${lab[@]}" down --volumes' EXIT
+          MIA_BACKUP_KEY="$(docker run --rm mia-kalender:local backup generate-key)"
+          export MIA_BACKUP_KEY
           "${lab[@]}" up --no-build --wait --wait-timeout 150
           python3 monitoring/smoke.py
       - name: Diagnostics

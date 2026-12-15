@@ -78,3 +78,9 @@ cd /opt/mia-kalender/deploy
 docker compose -p mia-monitoring --env-file monitoring/.ingest.env \
   -f monitoring/compose.yaml logs --tail=60 mia-alloy
 ```
+
+## Database backups
+
+The **Backup and weekly email job history** panel shows start, archive creation, cleanup, mail acceptance, and completion events. Each entry records the Swiss schedule date, status, elapsed time on completion, and the number of affected files where applicable. For a closer look, use `{service_name="mia-backups"} | logfmt` in Loki. A mail acceptance event means the provider accepted the message. Check your inbox to confirm receipt.
+
+Backup and weekly email alerts use the existing Grafana email contact. Open the relevant job events to identify the failed action. After a failed backup, verify that the last good archive remains downloadable. If a weekly email reports `attachment_too_large`, download the archive from the admin console and keep it separately from the server. [Backup setup and recovery](deploy/README.md#daily-backups-and-weekly-email)

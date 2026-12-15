@@ -162,6 +162,16 @@ export const admin = {
     adminPost<{ username: string }>('/login', { username, password }),
   logout: () => adminPost<void>('/logout'),
   members: () => json<AdminMemberList>('/api/admin/members'),
+  backups: () =>
+    json<{ dates: string[]; restoreEnabled: boolean }>('/api/admin/backups'),
+  importBackup: async (form: FormData) => {
+    const csrf = await json<{ header: string; token: string }>('/api/admin/csrf')
+    return json<void>('/api/admin/backups/import', {
+      method: 'POST',
+      headers: { [csrf.header]: csrf.token },
+      body: form,
+    })
+  },
   create: (member: Pick<AdminMember, 'id' | 'displayName' | 'caregiver'>) =>
     adminPost<AdminInvitation>('/members', member),
   invite: (id: string) =>

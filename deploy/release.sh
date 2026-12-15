@@ -7,12 +7,18 @@ unset APP_IMAGE
 compose() {
   local configuration=$1
   shift
+  local settings=(--env-file .env)
+  local backup_settings=.backup.env
+  if [[ "$configuration" == .release.env && -n "${PREVIOUS_BACKUP_FILE:-}" ]]; then
+    backup_settings=$PREVIOUS_BACKUP_FILE
+  fi
+  if [[ -f "$backup_settings" ]]; then settings+=(--env-file "$backup_settings"); fi
   if [[ "$configuration" == .release.env && -f "${PREVIOUS_COMPOSE_FILE:-}" ]]; then
     docker compose -p mia-kalender --project-directory "$PWD" -f "$PREVIOUS_COMPOSE_FILE" \
-      --env-file .env --env-file "$configuration" "$@"
+      "${settings[@]}" --env-file "$configuration" "$@"
     return
   fi
-  docker compose -p mia-kalender --env-file .env --env-file "$configuration" "$@"
+  docker compose -p mia-kalender "${settings[@]}" --env-file "$configuration" "$@"
 }
 
 image=${1:-}
@@ -80,7 +86,11 @@ if [[ -f .release.env ]]; then
 fi
 
 start_release() {
-  compose "$release" up -d --wait --wait-timeout 120 || return
+  local profile=()
+  if [[ -f .backup.env ]] && grep -Fxq MIA_RESTORE_MODE=true .backup.env; then
+    profile=(--profile restore)
+  fi
+  compose "$release" "${profile[@]}" up -d --wait --wait-timeout 120 || return
   local statuses
   if ! statuses="$(compose "$release" exec -T app curl \
     --fail --fail-early --silent --show-error --max-time 10 --write-out '%{response_code}\n' \
@@ -106,6 +116,13 @@ if [[ -f .release.env ]]; then
   cp -- .release.env .previous-release.env
 fi
 mv -- "$release" .release.env
+
+if [[ -f backup/restore-entrypoint.sh ]] &&
+    { [[ ! -f .backup.env ]] || ! grep -Fxq MIA_RESTORE_MODE=true .backup.env; }; then
+  # Use the new Compose file after committing the release, even if the previous file is available.
+  PREVIOUS_COMPOSE_FILE= PREVIOUS_BACKUP_FILE= compose .release.env --profile restore stop backup-restore ||
+    echo 'Warning: the scratch recovery database could not be stopped.' >&2
+fi
 
 if [[ -s monitoring/.ingest.env ]] && ! timeout 60 docker compose -p mia-monitoring \
   --env-file monitoring/.ingest.env -f monitoring/compose.yaml up -d --force-recreate; then

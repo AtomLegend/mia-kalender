@@ -6,6 +6,8 @@ import org.springframework.security.crypto.password.DelegatingPasswordEncoder
 import org.springframework.security.crypto.password.Pbkdf2PasswordEncoder
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.http.HttpStatus
+import org.springframework.web.server.ResponseStatusException
 import java.nio.CharBuffer
 import java.security.MessageDigest
 import java.security.SecureRandom
@@ -95,6 +97,21 @@ class AdminAccounts(private val jdbc: JdbcClient, private val clock: Clock) {
     fun signOut(token: String?) {
         if (token != null && sessionToken.matches(token)) {
             jdbc.sql("DELETE FROM admin_session WHERE token_hash = :token").param("token", hash(token)).update()
+        }
+    }
+
+    internal fun confirmPassword(username: String, password: String, sourceIp: String) {
+        if (!reserveAttempt(sourceIp) || !hashSlots.tryAcquire()) {
+            throw ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS)
+        }
+        try {
+            val hash = jdbc.sql("SELECT password_hash FROM admin_account WHERE id = 1 AND username = :username")
+                .param("username", username).query(String::class.java).optional().orElse(null)
+            if (password.length !in 16..128 || !encoder.matches(password, hash ?: dummyHash) || hash == null) {
+                throw ResponseStatusException(HttpStatus.FORBIDDEN, "Invalid administrator password.")
+            }
+        } finally {
+            hashSlots.release()
         }
     }
 
