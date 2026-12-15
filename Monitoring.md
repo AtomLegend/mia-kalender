@@ -7,15 +7,17 @@ The three checks cover the `www` homepage and `/actuator/health` on both hostnam
 ## One-time production setup
 
 1. **Create a Grafana Cloud Free stack.** Choose a European region and open the Grafana stack. In **Administration → Users and access → Service accounts**, create a dedicated account with the **Admin** role and generate a token for GitHub provisioning.
-2. **Enable Synthetic Monitoring.** Open **Testing & synthetics → Synthetics → Configuration**. Copy the backend address from **General**, prefixed with `https://`. In **Access tokens**, generate a Synthetic Monitoring token. [Synthetic Monitoring API setup](https://grafana.com/docs/grafana-cloud/observe-and-act/testing/synthetic-monitoring/api-reference/)
+2. **Enable Synthetic Monitoring.** Open **Testing & synthetics → Synthetics → Configuration → General**. Use the REST backend listed under **Your backend address is** for `synthetic_url`. It starts with `synthetic-monitoring-api`. Prefix it with `https://` and omit the port and path. The address beginning with `synthetic-monitoring-grpc` is for private probes. In **Access tokens**, generate a Synthetic Monitoring token. [Synthetic Monitoring API setup](https://grafana.com/docs/grafana-cloud/observe-and-act/testing/synthetic-monitoring/api-reference/)
 3. **Get the OTLP ingest values.** In the Cloud portal, open your stack’s **OpenTelemetry → Configure** page. Copy the endpoint (ending in `/otlp`), instance ID, and an ingest-only Grafana Cloud access-policy token scoped to that stack with `metrics:write`, `logs:write`, and `traces:write`. [Grafana Cloud OTLP setup](https://grafana.com/docs/grafana-cloud/send-data/otlp/send-data-otlp/)
+
+   Enter the raw access-policy token as `otlp_token`. Alloy builds the Basic authentication header from `otlp_user` and `otlp_token`. The deployment configures the Java agent and Alloy, so skip the generated shell command. Use the `mia-kalender` service in Grafana.
 4. **Add one GitHub secret.** Under **Settings → Environments → production → Environment secrets**, create `MONITORING_SETUP`. If deployment uses repository-level secrets, use **Settings → Secrets and variables → Actions** instead. Paste the JSON below with your values. GitHub sends only the OTLP ingest values to Hetzner.
 
    ```json
    {
      "grafana_url": "https://YOUR-STACK.grafana.net",
      "grafana_token": "GRAFANA_SERVICE_ACCOUNT_TOKEN",
-     "synthetic_url": "https://YOUR-SYNTHETIC-BACKEND.grafana.net",
+     "synthetic_url": "https://synthetic-monitoring-api-eu-central-0.grafana.net",
      "synthetic_token": "SYNTHETIC_MONITORING_TOKEN",
      "otlp_url": "https://YOUR-OTLP-GATEWAY.grafana.net/otlp",
      "otlp_user": "YOUR_INSTANCE_ID",
@@ -23,6 +25,8 @@ The three checks cover the `www` homepage and `/actuator/health` on both hostnam
      "alert_email": "you@example.com"
    }
    ```
+
+   The example uses the Swiss Synthetic Monitoring region. Use the REST backend shown for your stack. [Grafana endpoint list by region](https://grafana.com/docs/grafana-cloud/observe-and-act/testing/synthetic-monitoring/set-up/set-up-private-probes/set-up/#probe-api-server-urls)
 
 5. **Run the existing GitHub deployment flow.** On `main`, run **Set up monitoring** once and wait for it to succeed. After CI publishes the image, run **Deploy to family server** as usual. Repeat **Set up monitoring** when rotating credentials or changing the alert email. Deploy again to load updated ingest credentials into Alloy. The app’s `.env` requires no edits.
 6. **Enable filtered Caddy logging once.** In a privileged Hetzner shell after the deploy, run:
@@ -60,7 +64,17 @@ Use the same Compose prefix with `stop app` to simulate an upstream outage at Ca
 | --- | --- |
 | Only one hostname fails, or a phone reports a certificate mismatch | Inspect that check’s DNS and TLS details in **Synthetics**. Compare its A and AAAA records with current Hetzner addresses. Verify the exact hostname and certificate over each published IP family. |
 | Homepage and health both fail | Check Caddy and the deployment job first. A public 502 usually means the upstream app is unavailable. On Hetzner, check `curl -fsS http://127.0.0.1:8080/actuator/health` using the configured app port. |
-| Public probes are green but request data is missing | Check that setup and deployment succeeded. In the deployment directory run `docker compose -p mia-monitoring --env-file monitoring/.ingest.env -f monitoring/compose.yaml logs --tail=60`. For missing incoming logs alone, confirm Caddy is writing its dedicated log. |
+| Public probes are green but app telemetry is missing | In GitHub Actions, confirm **Store the ingest credential on the server** succeeded, then confirm **Deploy to family server** ran afterward. Open the calendar, wait two minutes, and look for `jvm_memory_used_bytes` in Explore with the stack’s Prometheus data source. |
+| Alloy reports HTTP 401 or 403 | Check that the instance ID and raw ingest token come from the same Grafana Cloud stack. Check the token’s expiration and write scopes for metrics, logs, and traces. After correcting the secret, rerun setup and deployment in that order. |
+| App metrics arrive but incoming request logs are missing | Confirm the one-time Caddy setup succeeded and Caddy is writing its dedicated access log. Query `{service_name="mia-caddy"}` in Explore with the stack’s Loki data source. |
 | Reminder delivery fails | Look up the Web Push span in Tempo. Check the provider status and timing, then verify device permission and subscription in the calendar. |
 
 Caddy access logging excludes raw request and response headers, URLs, IPs and bodies. Alloy reconstructs the exported access records from safe fields, strips SQL spans, and exports only supported app metrics and HTTP spans. App console logs, invite codes, cookies, push endpoint paths, and calendar records stay outside the telemetry pipeline. Public probes observe DNS and TLS failures before requests reach the site.
+
+If app telemetry is still missing after both workflows succeed, read the collector’s recent errors on Hetzner. Share only the error line, with any credentials removed.
+
+```sh
+cd /opt/mia-kalender/deploy
+docker compose -p mia-monitoring --env-file monitoring/.ingest.env \
+  -f monitoring/compose.yaml logs --tail=60 mia-alloy
+```
