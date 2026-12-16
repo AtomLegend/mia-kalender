@@ -128,7 +128,8 @@ jobs:
             for file in compose.yaml config.alloy install-caddy.sh caddy-monitoring.caddy; do
               mv -fT -- "$staging/monitoring/$file" "monitoring/$file"
             done
-            mv -fT -- "$staging/backup/restore-entrypoint.sh" "$staging/backup/restore-init.sh" backup/
+            mv -fT -- "$staging/backup/restore-entrypoint.sh" backup/restore-entrypoint.sh
+            mv -fT -- "$staging/backup/restore-init.sh" backup/restore-init.sh
             mv -fT -- "$staging/compose.yaml" compose.yaml
             mv -fT -- "$staging/release.sh" release.sh
           ) 9>.deploy.lock
