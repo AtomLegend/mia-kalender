@@ -80,6 +80,7 @@
 
 .history-entry {
   margin-block: 1rem;
+  padding: clamp(0.85rem, 3vw, 1.25rem);
   overflow-wrap: anywhere;
 }
 
